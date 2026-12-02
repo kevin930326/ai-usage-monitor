@@ -271,10 +271,6 @@ enum DebugMascot {
                 Shot(name: "collapsed-claude-incident", setup: { _ in }, time: 1000, quota: .incident),
             ], height: 40)
         }, dir.appendingPathComponent("notch-forecast.png"))
-        // ADR-0022：有 Gemini 時的三欄額度卡（不在截圖基準裡，給人工檢查）
-        write(sheet([
-            Shot(name: "expanded-three-services", setup: { $0.open(at: 0, intro: false) }, time: 1500, quota: .gemini),
-        ]), dir.appendingPathComponent("notch-gemini.png"))
         // ADR-0020：角色卡下方的等級、進度與連續天數；升級時歡呼（彩紙）；最高級
         func levelDays(_ count: Int, tokens: Int64, endingAt end: Int) -> [String: Int64] {
             Dictionary(uniqueKeysWithValues: (0..<count).map { (LevelDebug.day(end - $0), tokens) })
@@ -292,6 +288,11 @@ enum DebugMascot {
             // 第一次展開的提示（出現時不顯示等級，位置相同）
             Shot(name: "expanded-hint", setup: { $0.open(at: 0, intro: false) }, time: 1500, extras: NotchExtras(hint: true, level: level)),
         ]), dir.appendingPathComponent("notch-level.png"))
+        // ADR-0022：有 Gemini 時的三欄額度卡，角色卡顯示等級（不在截圖基準裡；README 的瀏海截圖用這張）
+        write(sheet([
+            Shot(name: "expanded-three-services", setup: { $0.open(at: 0, intro: false) }, time: 1500, quota: .gemini,
+                 extras: NotchExtras(level: level)),
+        ]), dir.appendingPathComponent("notch-gemini.png"))
         // ADR-0021：每個外觀展開（特效動到某一格）與收合（AI 工作中的某一格、閒置的靜態）
         if let data = MascotController.bundledLooks(), let looks = try? MascotLooks.decode(data) {
             write(sheet(looks.looks.map { look in
