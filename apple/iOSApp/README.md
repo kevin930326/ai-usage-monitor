@@ -28,7 +28,7 @@ Live Activity 最長 8 小時。App 提供捷徑動作「重新啟動用量監�
 
 即使從多工畫面關閉 App，自動化仍會在背景執行。重新開機後尚未解鎖前，Keychain 中的讀取密鑰無法讀取，該次自動化會失敗、舊卡片保留，解鎖後下一次自動化即恢復。iOS 17 不支援（Widget 擴充需要 iOS 18），捷徑會回報「Live Activity 需要 iOS 18 以上」。
 
-讀取密鑰存在 iPhone 的 Keychain（`AfterFirstUnlockThisDeviceOnly`），網址與顯示模式存在 App Group 的 UserDefaults（舊版存在 App 自己的 UserDefaults，第一次啟動時複製過來）。[Apple Watch App](../WatchApp/) 開啟時會以 WatchConnectivity 的 `sendMessage` 向 iPhone 要設定（iPhone App 會在背景被喚醒回覆），儲存設定時手錶 App 正開著也會直接送過去；訊息不被系統保存，詳見[隱私與安全](../../README.zh-TW.md#隱私與安全)。
+讀取密鑰存在 iPhone 的 Keychain（`AfterFirstUnlockThisDeviceOnly`），網址與顯示模式存在 App Group 的 UserDefaults（舊版存在 App 自己的 UserDefaults，第一次啟動時複製過來）。[Apple Watch App](../WatchApp/) 開啟時會以 WatchConnectivity 的 `sendMessage` 向 iPhone 要設定（iPhone App 會在背景被喚醒回覆），儲存設定時手錶 App 正開著也會直接送過去；訊息不被系統保存，詳見[隱私與安全](../../docs/privacy.md)。
 
 ## 主畫面與鎖定畫面小工具
 
@@ -180,6 +180,8 @@ Debug 版本以 `AUM_DEMO=<情境>` 啟動時只使用假資料、完全不連�
 | `claude-only` | 只用 Claude（收集器沒有啟用 Codex，`providers` 只有 `claude`） |
 | `codex-only` | 只用 Codex |
 | `none` | 收集器沒有啟用任何服務（顯示「沒有啟用任何服務」提示） |
+| `gemini` | 三個服務，Gemini 剩最少（檢查版面高度與 Gemini 圖示） |
+| `three` | 三個服務的一般情況，Claude 剩最少（README 截圖用） |
 
 另外設定 `AUM_DEMO_ACTION=settings` 時，啟動後直接打開設定畫面（截圖用；中繼網址與密鑰一律顯示示範值，不顯示模擬器裡存的設定）；設定 `AUM_DEMO_ACTION=restart` 時，開卡一秒後會再執行一次捷徑動作，並把前後的卡片 ID 寫到 `Documents/restart-log.json`。
 

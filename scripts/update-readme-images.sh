@@ -5,7 +5,8 @@
 #   README_IMAGES_PLATFORMS=mac scripts/update-readme-images.sh   # 只更新 Mac 的
 #   README_IMAGES_WIN_DIR=<資料夾> README_IMAGES_PLATFORMS=win scripts/update-readme-images.sh   # Windows 的
 #
-# - 與 scripts/snapshots.sh 相同的固定時間、時區、語系與假資料（scripts/make-demo-history.py，暫存資料夾），不讀真實資料。
+# - 與 scripts/snapshots.sh 相同的固定時間、時區與語系；假資料是三個服務（Claude、Codex、Gemini）的版本
+#   （make-demo-history.py three、AUM_DEMO=three，暫存資料夾），不讀真實資料。
 # - Mac：Debug 版以 ImageRenderer 輸出（AUM_RENDER_DIR），統計切換的 GIF 是 AUM_RENDER_ANIMS=stats-tour。
 # - iPhone：模擬器以示範模式（AUM_DEMO）輸出 Live Activity 與動態島（ImageRenderer），設定畫面是模擬器截圖
 #   App 主畫面與設定畫面（AUM_DEMO_ACTION=settings：設定畫面一律顯示示範網址與假密鑰，不顯示模擬器裡存的設定）是模擬器截圖，
@@ -100,7 +101,7 @@ render_mac() {
     build MacMenuBar AIUsageMenuBar 'platform=macOS'
     app=$OUT/dd-MacMenuBar/Build/Products/Debug/AIUsageMenuBar.app
   fi
-  AUM_RENDER_NOW=$RENDER_NOW python3 "$ROOT/scripts/make-demo-history.py" "$WORK/home" normal >/dev/null
+  AUM_RENDER_NOW=$RENDER_NOW python3 "$ROOT/scripts/make-demo-history.py" "$WORK/home" three >/dev/null
   env AI_USAGE_MONITOR_HOME="$WORK/home" AUM_TESTING=1 AUM_DEMO_PANEL=1 AUM_RENDER_DIR="$WORK/mac" AUM_RENDER_EXIT=1 \
     AUM_RENDER_FRAMES=1 AUM_RENDER_ANIMS=stats-tour AUM_RENDER_NOW=$RENDER_NOW \
     perl -e 'alarm 600; exec @ARGV' "$app/Contents/MacOS/AIUsageMenuBar" "${LANG_ARGS[@]}" \
@@ -126,7 +127,7 @@ render_ios() {
   mkdir -p "$docs"
   rm -f "$docs"/*.png "$docs/island-sizes.json"
   # 剛開機後的第一次啟動常常不出畫面，launch_ios_render 會重新啟動一次（scripts/ios-render-launch.sh）
-  SIMCTL_CHILD_AUM_RENDER=1 SIMCTL_CHILD_AUM_DEMO=normal SIMCTL_CHILD_AUM_RENDER_NOW=$RENDER_NOW SIMCTL_CHILD_TZ=$TZ \
+  SIMCTL_CHILD_AUM_RENDER=1 SIMCTL_CHILD_AUM_DEMO=three SIMCTL_CHILD_AUM_RENDER_NOW=$RENDER_NOW SIMCTL_CHILD_TZ=$TZ \
     launch_ios_render "$udid" "$IOS_BUNDLE" "$docs" "${LANG_ARGS[@]}" || true
   [ -f "$docs/island-sizes.json" ] || { echo "iOS 截圖逾時"; exit 2; }
   mkdir -p "$WORK/ios"
@@ -144,7 +145,7 @@ render_ios() {
       local action=
       [ "$screen" = settings ] && action=settings
       # 不固定時間：App 畫面有些地方用真實時間，固定成過去的時間會全部變成「已重置」。示範資料以啟動當下產生
-      SIMCTL_CHILD_AUM_DEMO=normal SIMCTL_CHILD_AUM_DEMO_ACTION=$action SIMCTL_CHILD_TZ=$TZ \
+      SIMCTL_CHILD_AUM_DEMO=three SIMCTL_CHILD_AUM_DEMO_ACTION=$action SIMCTL_CHILD_TZ=$TZ \
         xcrun simctl launch --terminate-running-process "$udid" "$IOS_BUNDLE" "${LANG_ARGS[@]}" >/dev/null
       sleep 6  # 等畫面的出現動畫結束
       xcrun simctl io "$udid" screenshot --type=png "$WORK/ios/$screen-$scheme.png" >/dev/null 2>&1
@@ -169,7 +170,7 @@ render_watch() {
   xcrun simctl install "$udid" "$app"
   CLEANUP+=("xcrun simctl status_bar $udid clear >/dev/null 2>&1")
   xcrun simctl status_bar "$udid" override --time 9:41 >/dev/null 2>&1 || true  # watchOS 不支援時略過
-  SIMCTL_CHILD_AUM_DEMO=normal SIMCTL_CHILD_TZ=$TZ \
+  SIMCTL_CHILD_AUM_DEMO=three SIMCTL_CHILD_TZ=$TZ \
     xcrun simctl launch --terminate-running-process "$udid" "$WATCH_BUNDLE" "${LANG_ARGS[@]}" >/dev/null
   sleep 6
   mkdir -p "$WORK/watch"

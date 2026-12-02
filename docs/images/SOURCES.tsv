@@ -6,25 +6,17 @@
 #       win:<路徑>＝CI 的 windows-screens artifact（README_IMAGES_WIN_DIR）裡的圖
 # iPhone 的 Live Activity 卡片與小工具沒有放進 README：ImageRenderer 把 ProgressView 畫成黃色佔位符，只適合截圖比對。
 mac-panel-light.png	mac:panel-light.png	apple/Snapshots/mac/panel-light.png	-	frame=24
-mac-panel-top-light.png	mac:panel-light.png	apple/Snapshots/mac/panel-light.png	-	crop=0:1232 frame=24
+mac-panel-top-light.png	mac:panel-light.png	apple/Snapshots/mac/panel-light.png	-	crop=0:1640 frame=24
 mac-panel-dark.png	mac:panel-dark.png	apple/Snapshots/mac/panel-dark.png	-	frame=24
-mac-panel-top-dark.png	mac:panel-dark.png	apple/Snapshots/mac/panel-dark.png	-	crop=0:1232 frame=24
+mac-panel-top-dark.png	mac:panel-dark.png	apple/Snapshots/mac/panel-dark.png	-	crop=0:1640 frame=24
 mac-stats-switch-light.gif	mac:anim-stats-tour-light.gif	apple/Snapshots/mac/panel-light.png	-	frame=24
 mac-stats-switch-dark.gif	mac:anim-stats-tour-dark.gif	apple/Snapshots/mac/panel-dark.png	-	frame=24
 mac-stats-window-light.png	mac:stats-window-light.png	apple/Snapshots/mac/stats-window-light.png	-	frame=32
 mac-stats-window-dark.png	mac:stats-window-dark.png	apple/Snapshots/mac/stats-window-dark.png	-	frame=32
-mac-settings-appearance-light.png	mac:settings-appearance-light.png	apple/Snapshots/mac/settings-light.png	-	frame=20
-mac-settings-appearance-dark.png	mac:settings-appearance-dark.png	apple/Snapshots/mac/settings-dark.png	-	frame=20
-mac-wizard-light.png	mac:wizard-light.png	apple/Snapshots/mac/wizard-light.png	-	frame=24
-mac-wizard-dark.png	mac:wizard-dark.png	apple/Snapshots/mac/wizard-dark.png	-	frame=24
 iphone-app-light.png	ios-screen:home-light	-	520	frame=72
 iphone-app-dark.png	ios-screen:home-dark	-	520	frame=72
-iphone-island.png	ios:island-normal.png	apple/Snapshots/ios/island-normal.png	-	-
-iphone-settings-pairing-light.png	ios-screen:settings-light	-	520	frame=72
-iphone-settings-pairing-dark.png	ios-screen:settings-dark	-	520	frame=72
+iphone-island.png	ios:island-three.png	apple/Snapshots/ios/island-normal.png	-	-
 watch-app.png	watch-screen:app	-	-	frame=60
-mac-notch.png	mac:notch-level.png	apple/Snapshots/mac/notch-level.png	-	crop=20:60:1160:360 frame=40
-mac-notch-collapsed-light.png	mac:notch-menubar-light.png	apple/Snapshots/mac/notch-menubar-light.png	-	crop=20:64:1520:64 frame=12
-mac-notch-collapsed-dark.png	mac:notch-menubar-dark.png	apple/Snapshots/mac/notch-menubar-dark.png	-	crop=20:64:1520:64 frame=12
+mac-notch.png	mac:notch-gemini.png	apple/Snapshots/mac/notch-gemini.png	-	crop=20:60:1160:360 frame=40
 windows-mascot-light.png	win:mascot/expand-right-light-light.png	-	-	frame=16
 windows-mascot-dark.png	win:mascot/expand-right-dark-dark.png	-	-	frame=16
