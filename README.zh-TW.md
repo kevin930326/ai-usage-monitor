@@ -77,7 +77,7 @@
 
 ## 安裝
 
-先登入要監看的服務：Claude Code 執行 `claude` 後 `/login`；Codex 執行 `codex login`（用 ChatGPT 帳號）；Gemini 登入 Antigravity。
+先登入要監看的服務：Claude Code 執行 `claude` 後 `/login`；Codex 執行 `codex login`（用 ChatGPT 帳號）；Gemini 登入 Antigravity（Antigravity 開著時才會更新額度）。Gemini 還沒有正式發布：1.0.0 只有 Claude 與 Codex，下一版之前要用 Gemini 請從原始碼安裝。
 
 | 步驟 | 看得到 | 需要 | 時間 |
 |---|---|---|---|
@@ -96,6 +96,8 @@ curl -fsSL https://github.com/kevin930326/ai-usage-monitor/releases/download/v1.
 ```
 
 接著照設定精靈做完。App 會在背景每 5 分鐘收集一次。
+
+從原始碼安裝（需要 Xcode 與 Python 3.10 以上）：先執行 `collector/scripts/install-launchd.sh`，再執行 `scripts/install-mac-app.sh`。
 
 ### iPhone 與 Apple Watch
 

@@ -77,7 +77,7 @@ See how much of your **Claude**, **Codex** and **Gemini** usage limits is left â
 
 ## Installation
 
-Sign in to the services you want to watch first: `claude` then `/login` for Claude Code, `codex login` for Codex (with a ChatGPT account), and Antigravity for Gemini.
+Sign in to the services you want to watch first: `claude` then `/login` for Claude Code, `codex login` for Codex (with a ChatGPT account), and Antigravity for Gemini (its limits update only while Antigravity is open). Gemini support is not in a release yet: 1.0.0 covers Claude and Codex, so install from source for Gemini until the next release.
 
 | Step | Gives you | Needs | Time |
 |---|---|---|---|
@@ -96,6 +96,8 @@ curl -fsSL https://github.com/kevin930326/ai-usage-monitor/releases/download/v1.
 ```
 
 A setup wizard walks you through the rest. The app collects usage in the background every 5 minutes.
+
+From source (needs Xcode and Python 3.10+): `collector/scripts/install-launchd.sh`, then `scripts/install-mac-app.sh`.
 
 ### iPhone and Apple Watch
 
