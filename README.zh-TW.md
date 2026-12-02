@@ -138,7 +138,7 @@ irm https://github.com/kevin930326/ai-usage-monitor/releases/download/v1.0.0/ins
 
 ## 隱私與安全
 
-- 收集器不讀取任何服務的登入 token，也不讀對話內容。
+- 收集器不讀取任何服務的登入 token。從本機對話紀錄只取 Token 數、模型與時間，不保存也不上傳對話內容。
 - 離開 Mac 的只有一份小小的用量快照（方案、各額度的百分比與重置時間），而且只送到你自己的中繼；歷史紀錄與 Token 統計都留在本機。
 - 中繼的讀取與寫入密鑰分開；Mac App 本身不連網。
 
