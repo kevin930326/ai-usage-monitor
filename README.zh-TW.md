@@ -95,6 +95,8 @@
 curl -fsSL https://github.com/kevin930326/ai-usage-monitor/releases/download/v1.0.0/install.sh | bash
 ```
 
+腳本會比對下載檔的 SHA-256，但這個值和檔案來自同一個 Release，不能防止 Release 本身被替換（[ADR-0013](docs/adr/0013-download-and-install.md#1-mac-app-的發布格式)）。想先看過：`curl -fsSLO https://github.com/kevin930326/ai-usage-monitor/releases/download/v1.0.0/install.sh`，看完再 `bash install.sh`。之後的版本把網址裡的 `1.0.0` 換掉。
+
 接著照設定精靈做完。App 會在背景每 5 分鐘收集一次。
 
 從原始碼安裝（需要 Xcode 與 Python 3.10 以上）：先執行 `collector/scripts/install-launchd.sh`，再執行 `scripts/install-mac-app.sh`。

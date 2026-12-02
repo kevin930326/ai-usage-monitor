@@ -95,6 +95,8 @@ Download `AIUsageMenuBar-<version>.dmg` from [Releases](https://github.com/kevin
 curl -fsSL https://github.com/kevin930326/ai-usage-monitor/releases/download/v1.0.0/install.sh | bash
 ```
 
+The script checks the download's SHA-256, but the checksum comes from the same Release, so it can't protect against the Release itself being replaced ([ADR-0013](docs/adr/0013-download-and-install.md#1-mac-app-的發布格式)). To read it first: `curl -fsSLO https://github.com/kevin930326/ai-usage-monitor/releases/download/v1.0.0/install.sh`, then `bash install.sh`. For a later version, change `1.0.0` in the URL.
+
 A setup wizard walks you through the rest. The app collects usage in the background every 5 minutes.
 
 From source (needs Xcode and Python 3.10+): `collector/scripts/install-launchd.sh`, then `scripts/install-mac-app.sh`.
