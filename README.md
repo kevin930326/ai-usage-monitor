@@ -139,7 +139,7 @@ The collector asks each service's own tool for the numbers: Claude Code's `/usag
 ## Privacy
 
 - The collector never reads any service's sign-in token. From local conversation logs it takes only token counts, model names and times; it never stores or uploads what was said.
-- Only a small usage snapshot (plan, each limit's % and reset time) leaves your Mac, and it goes to your own relay. History and token statistics stay local.
+- Only a small usage snapshot (plan, each limit's % and reset time) leaves your Mac, and it goes to your own relay. History and token statistics stay local, unless you set up [combining computers](docs/tier2-setup.md), which uploads daily token totals to the same relay.
 - The relay uses separate read and write keys; the Mac app makes no network requests.
 
 Every file read and written and every network request is listed in [docs/privacy.md](docs/privacy.md) (in Chinese).
