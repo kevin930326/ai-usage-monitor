@@ -26,12 +26,17 @@ ADR 裡提到的 README「隱私與安全」「讀取的檔案」「寫入的檔
 | 收集器 | Antigravity 對話資料庫 `~/.gemini/antigravity/conversations/<uuid>.db`（只在啟用 Gemini 時；唯讀） | 每次生成的 Token 數字、模型名稱與最後一個步驟的編號（`gen_metadata`）；那個步驟的建立時間（`steps`） | 提示、回覆、工具輸出、檔案路徑與其他所有欄位（ADR-0023） |
 | 收集器 | `https://status.claude.com/api/v2/summary.json`、`https://status.openai.com/api/v2/summary.json`、`https://status.claude.com/api/v2/incidents/unresolved.json`、`https://status.openai.com/api/v2/incidents.json`、`https://status.cloud.google.com/incidents.json`（公開，不帶任何密鑰或 cookie） | 整體狀態、異常元件的名稱與狀態、未解決事件的名稱與影響程度（各最多 8 項、120 字）；影響這個服務的進行中事故另取事故頁連結（`https://status.claude.com/incidents/<id>`／`https://status.openai.com/incidents/<id>`／`https://status.cloud.google.com/incidents/<id>`）與開始時間（[ADR-0018](adr/0018-quota-forecast-and-service-incidents.md) 第 4 節） | 事件內文與更新、其他連結 |
 | Mac 選單列 App | `usage.json`、`history.sqlite3`、`service-status.json`（同一個資料夾） | 全部（都是收集器寫的、不含帳號資訊） | — |
+| Mac／Windows App（只在設定「AI 狀態」按「連接」「修好」「移除」，以及 App 啟動、打開設定檢查狀態時；[ADR-0017](adr/0017-agent-hooks.md) 第 3 節） | Claude Code 的 `settings.json`、Codex 的 `hooks.json`（預設 `~/.claude/`、`~/.codex/`；資料夾照收集器的規則，`config.json` 的 `claude_config_dir`／`codex_home` 優先，再來是環境變數）；Codex 的 `config.toml` | `hooks` 底下的項目（認出我們自己的 hook：指令含 `aum-hook`）；`config.toml` 只逐行看 `[features]` 的 `hooks`／`codex_hooks` 是不是 false | 其他鍵與別人的 hook 不解讀，原樣保留 |
+| hook 程式（Mac `aum-hook`、Windows `aum-hook.exe`；只在連接後，由 Claude Code／Codex 在每個 hook 事件執行） | 標準輸入的事件 JSON（最多 1 MB）；父程序的名稱 | `hook_event_name`（白名單）；需要你的種類（Claude 的 `notification_type`，問問題與批准計畫只記種類、不記工具名稱）；有沒有 `agent_id`；`session_id`（只用來算加鹽雜湊的前 16 字）；`cwd` 的最後一段（只在 Mac，給畫面用）；父程序是不是 shell | `prompt`、`tool_input`、`tool_response`、`message`、`last_assistant_message`、`transcript_path`、完整的 `cwd` |
+| Mac／Windows App | `agent/hook.sock` 收到的事件（Mac）、`agent\inbox\` 的事件檔（Windows） | 上一列 hook 程式送出的欄位；只接受同一個使用者的連線 | 格式不對或不在白名單的一律丟掉 |
+| Mac／Windows App（只在打開跨裝置同步後） | `agent-remote.json` | 其他電腦的名稱、每個 AI 的狀態與時間（30 分鐘內的才顯示） | — |
+| 收集器（只在打開跨裝置同步後） | `agent-state.json` | 這台每個 AI 的最高狀態、工作階段數與進入時間（上傳用） | — |
 | iPhone、小工具、手錶 | 你的中繼 `GET /usage` | 用量快照 | — |
 | iPhone App | 相機（只在按「掃描 QR 碼」時，VisionKit） | 只認 `aiusage-pair:v1:` 開頭的配對 QR 碼（中繼網址與讀取密鑰） | 其他 QR 碼與畫面內容 |
 
 對話紀錄的規則（[ADR-0009](adr/0009-local-history-and-token-stats.md) 第 3 節）：只列舉上表的一般檔案，不跟隨符號連結；每一行先以位元組比對篩選，解析成 JSON 後**立刻**只取白名單欄位、不保留原始行；超過 4 MB 的行略過。資料庫的 `file_key` 只用檔名中的 UUID，不含專案資料夾名稱；模型名稱只收 `claude-`、`gpt-`、`codex-`、`gemini-`、`o` 加數字開頭的，其他記為 `other`。例外只記錄類別名稱與檔案序號，不記錄檔名、路徑或行內容。限制：JSON 無法只解析部分欄位，篩選過的行仍會整行載入記憶體再丟棄。
 
-**從不讀取**：`~/.codex/auth.json`、`~/.claude/.credentials.json`、Keychain 的 `Claude Code-credentials`、瀏覽器 cookie、`~/.claude.json`、`settings.json`、`config.toml`、`history.jsonl`、`tool-results/`、`~/.codex/*.sqlite`，以及上表以外的任何檔案。收集器有測試掃描原始碼確認不讀憑證，並確認檔案列舉只回傳上表的檔案。
+**收集器從不讀取**：`~/.codex/auth.json`、`~/.claude/.credentials.json`、Keychain 的 `Claude Code-credentials`、瀏覽器 cookie、`~/.claude.json`、`settings.json`、`config.toml`、`history.jsonl`、`tool-results/`、`~/.codex/*.sqlite`，以及上表以外的任何檔案。收集器有測試掃描原始碼確認不讀憑證，並確認檔案列舉只回傳上表的檔案。（App 的「連接」會讀寫 `settings.json`、`hooks.json` 並看 `config.toml` 的一行設定，見上表。）
 
 ## 寫入的檔案
 
@@ -47,6 +52,9 @@ ADR 裡提到的 README「隱私與安全」「讀取的檔案」「寫入的檔
 | 收集器 | `~/Library/Logs/AIUsageMonitor/collector.log`、`collector.log*.repeats.json`（Windows：`%LOCALAPPDATA%\AIUsageMonitor\collector.log`、`collector.log.repeats.json`） | 錯誤訊息（不含 token、Claude Code 的輸出或對話紀錄的內容）；`.repeats.json` 是同樣的訊息與時間，用來讓重複的錯誤每小時只記一行 |
 | Mac 選單列 App | App 的 UserDefaults | 選單列圖示樣式與顯示的額度（`menuBar.*`）、面板設定（`panel.*`：卡片順序、收合、走勢與統計的範圍、統計是否含快取讀取）、通知開關（`notify.low`／`notify.tooFast`／`notify.reset`）、啟動時是否已詢問過通知權限（`notify.askedAtLaunch`）與已通知的事件鍵（`notify.sent`，保留 8 天）、快捷鍵（`hotKey.panel`）、「更新」觸發收集器的時間（`collector.kicks`）、外觀（`app.appearance`）、設定精靈是否已完成（`wizard.completed`） |
 | Mac 選單列 App | `~/Library/Application Support/AIUsageMonitor/level.json`（`0600`；壞掉時改名為 `level.corrupt.json` 保留，只留最近一份） | 角色等級：每天的 Token 主數字（日期與數字，只增不減）、經驗值與等級。瀏海展開時與「清除歷史」之前更新；清除歷史不刪它，等級不會變低；存不進去時不清除（[ADR-0020](adr/0020-mascot-level.md) 第 1 節） |
+| Mac／Windows App（只在按「連接」「修好」「移除」時） | Claude Code 的 `settings.json`、Codex 的 `hooks.json`，以及旁邊的備份 `<檔名>.aum-backup-<年月日-時分秒>` | 只加入或刪除我們自己的 hook 項目，其他內容與鍵的順序不動；修改前先備份（沿用原檔權限，每個檔只留最新 3 份）；檔案不是合法 JSON 時不改 |
+| Mac 選單列 App | `~/Library/Application Support/AIUsageMonitor/agent/`（資料夾 `0700`）：`salt`（`0600`）、`hook.sock`（`0600`） | 32 個隨機位元組的鹽（工作階段 ID 加鹽雜湊用）；hook 程式送事件的 Unix socket（App 結束時移除）。事件只在記憶體，不寫磁碟 |
+| Mac／Windows App（只在打開跨裝置同步後才有用；App 都會寫） | `agent-state.json`（Mac 在 `~/Library/Application Support/AIUsageMonitor/`，Windows 在 `%LOCALAPPDATA%\AIUsageMonitor\`） | 每個 AI 的最高狀態、工作階段數與進入時間；沒有資料夾名稱、工作階段 ID 或任何內容。狀態改變時寫，另外每 5 分鐘重寫一次 |
 | Mac 選單列 App | `history.sqlite3` | 只在設定中改保留期間（`meta.retention_days`；延長時另記 `meta.token_days_from`，即還有每日 Token 的第一天），或確認「清除歷史」「縮短保留期間」「清除並重新掃描」後寫入；開啟資料庫時把檔案與 `-wal`、`-shm` 改回 `0600` |
 | Mac 選單列 App | 你選擇的位置 | 「匯出額度 CSV」：每小時的額度歷史；「匯出 Token CSV」：每日 Token（日期、服務、模型、四種 Token、任務數與秒數） |
 | Mac 選單列 App | 通知中心 | 通知內容（服務、額度名稱與剩餘 %）。「剩不到 20%」預設開，第一次打開 App 時由系統詢問是否允許；另外兩種只在你打開開關後 |
@@ -61,7 +69,9 @@ ADR 裡提到的 README「隱私與安全」「讀取的檔案」「寫入的檔
 | Apple Watch | Keychain（`AfterFirstUnlockThisDeviceOnly`）、UserDefaults（`relayURL`）、App Group 的 `usage.json` | 讀取密鑰、中繼網址、最新快照（給複雜功能，**錶面上隨時看得到**百分比） |
 | Windows App | `%LOCALAPPDATA%\AIUsageMonitor\windows-app.json`、`logs\windows-app.log` | 顯示方式、圓環的額度／大小／透明度與每個螢幕的位置、外觀、「立即更新」觸發收集器的時間；錯誤的類型與位置（不含用量數字） |
 | Windows App | `%LOCALAPPDATA%\AIUsageMonitor\level.json`（壞掉時改名為 `level.corrupt.json`，只留最近一份） | 角色等級（只算這台電腦）：每天的 Token 主數字、經驗值與等級；面板打開時讀 `history.sqlite3` 的 `record_days`（唯讀）後更新 |
+| Windows App 與 `aum-hook.exe` | `%LOCALAPPDATA%\AIUsageMonitor\agent\`：`salt`、`inbox\` 的事件檔 | 鹽同 Mac；hook 一個事件寫一個小檔（內容同 Mac 送到 socket 的那一行，資料夾名稱一律空白），App 處理完就刪掉，最多 256 個 |
 | Windows App | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `AIUsageMonitor` | 開機自動啟動（安裝時預設開；設定關掉即移除） |
+| 收集器（只在打開跨裝置同步後） | `agent-remote.json`（同 `agent-state.json` 的資料夾，`0600`） | 從中繼下載的其他電腦 AI 狀態：電腦名稱、每個 AI 的狀態與時間；已拿掉這台與裝置 ID |
 
 iPhone 以 WatchConnectivity `sendMessage` 把中繼網址與讀取密鑰傳給開著的手錶 App，系統不保存訊息（FR-30）。寫入密鑰只存在 Mac 的 Keychain 與 Cloudflare，不會傳到 iPhone 或手錶。
 
@@ -71,6 +81,7 @@ iPhone 以 WatchConnectivity `sendMessage` 把中繼網址與讀取密鑰傳給�
 |---|---|---|---|---|
 | Claude Code（由收集器執行） | Anthropic | Claude Code 自己處理，收集器不讀取、不持有 token | 取得 Claude 額度與方案名稱 | launchd 每 5 分鐘 |
 | Codex CLI（由收集器執行） | OpenAI | Codex CLI 自己處理，收集器不讀取 `~/.codex/auth.json` | 取得 Codex 額度與方案名稱 | launchd 每 5 分鐘 |
+| Mac／PC 收集器（只在啟用 Gemini、Antigravity 開著時；PC 要以 `-WithQuota` 安裝） | Antigravity 的本機服務 `http://127.0.0.1:<埠>`（`POST …/RetrieveUserQuotaSummary`，埠來自 `hub_*.json`） | `hub_*.json` 裡的 csrfToken（放在標頭，只送到 127.0.0.1；不用代理伺服器、不跟隨重新導向） | 取得 Gemini 的額度；只送 `{"forceRefresh": true}` | 每 5 分鐘 |
 | Mac 收集器 | 你的 Cloudflare Worker `POST /usage` | 寫入密鑰 | 用量快照（見下方） | 每 5 分鐘，有設定中繼時 |
 | Mac／PC 收集器（只在設定第二層後） | 你的 Worker `POST /tokens/daily`、`GET /tokens/daily`（只在存了讀取密鑰的電腦：Mac，或以 `set-tier2.ps1 -ReadKey` 設定的 PC） | 這台電腦的寫入密鑰；讀取密鑰 | 上傳每日 Token 加總；下載其他電腦的（見 [docs/tier2-setup.md](tier2-setup.md)） | 有變動時每小時一次＋日期改變後的第一輪；下載每小時一次 |
 | Mac／PC 收集器（只在 `set-tier2.sh --agent-sync`／`set-tier2.ps1 -AgentSync` 打開後） | 你的 Worker `POST /agents/state`、`GET /agents/state`（[ADR-0019](adr/0019-windows-agent-state-and-sync.md) 第 2 節） | 這台電腦的寫入密鑰；讀取密鑰 | 上傳每個 AI 的狀態、工作階段數與進入狀態的時間（沒有資料夾名稱、工作階段 ID 或任何內容）；下載其他電腦的，寫成 `agent-remote.json` | App 的彙總改變時（最短 1 分鐘一次）、沒變時每 10 分鐘，以及每 5 分鐘一輪 |
