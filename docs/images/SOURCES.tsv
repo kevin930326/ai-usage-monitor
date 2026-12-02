@@ -17,6 +17,6 @@ iphone-app-light.png	ios-screen:home-light	-	520	frame=72
 iphone-app-dark.png	ios-screen:home-dark	-	520	frame=72
 iphone-island.png	ios:island-three.png	apple/Snapshots/ios/island-normal.png	-	-
 watch-app.png	watch-screen:app	-	-	frame=60
-mac-notch.png	mac:notch-gemini.png	apple/Snapshots/mac/notch-level.png	-	crop=20:60:1160:360 frame=40
+mac-notch.png	mac:notch-gemini.png	apple/Snapshots/mac/notch-gemini.png	-	crop=20:60:1160:360 frame=40
 windows-mascot-light.png	win:mascot/expand-right-light-light.png	-	-	frame=16
 windows-mascot-dark.png	win:mascot/expand-right-dark-dark.png	-	-	frame=16

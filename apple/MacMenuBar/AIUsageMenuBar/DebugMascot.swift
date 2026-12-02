@@ -288,7 +288,7 @@ enum DebugMascot {
             // 第一次展開的提示（出現時不顯示等級，位置相同）
             Shot(name: "expanded-hint", setup: { $0.open(at: 0, intro: false) }, time: 1500, extras: NotchExtras(hint: true, level: level)),
         ]), dir.appendingPathComponent("notch-level.png"))
-        // ADR-0022：有 Gemini 時的三欄額度卡，角色卡顯示等級（不在截圖基準裡；README 的瀏海截圖用這張）
+        // ADR-0022：有 Gemini 時的三欄額度卡，角色卡顯示等級（截圖基準；README 的瀏海截圖也用這張）
         write(sheet([
             Shot(name: "expanded-three-services", setup: { $0.open(at: 0, intro: false) }, time: 1500, quota: .gemini,
                  extras: NotchExtras(level: level)),
