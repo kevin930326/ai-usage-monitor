@@ -195,7 +195,7 @@ PC 上不必看 Mac 或 iPhone 就能知道剩餘額度。App 與 Mac 相同只�
 | NFR-3 成本 | 全部使用免費方案（免費 Apple ID、Cloudflare 免費額度） |
 | NFR-4 相容 | iOS 17 以上（互動式 Live Activity 需要）；watchOS 11 以上（Live Activity 顯示於手錶需要） |
 | NFR-5 維護 | 每家服務為獨立 provider，API 變動只需修改單一模組 |
-| NFR-6 透明 | README 提供隱私與安全章節，列出所有上傳的資料與網路請求 |
+| NFR-6 透明 | README 的隱私與安全章節摘要原則，[docs/privacy.md](privacy.md) 列出所有讀寫的檔案、上傳的資料與網路請求 |
 | NFR-7 重用 | iOS、watchOS 與 Mac 共用同一個 Swift Package（資料模型、解析、顏色規則）；Windows App 以 C# 移植純邏輯（`windows/src/UsageCore`），以 `fixtures/logic` 的 golden（Swift 產生）保證結果相同（ADR-0015 第 4 節） |
 | NFR-8 耗能 | Mac App 的動畫只在面板或統計視窗開啟時執行，關閉時不佔 CPU／GPU（包含系統自動更新的相對時間文字）；Windows App 同樣只在面板開啟時播放動畫、面板關閉即銷毀，整個 App 只有一個每分鐘的計時器 |
 | NFR-9 隱私 | 讀取本機對話紀錄時只取 token 數、模型、時間與配對用的 ID（白名單，見 ADR-0009 第 3 節）；不保存或輸出對話內容、提示詞、檔案路徑、專案名稱、工作目錄與帳號資訊；不開啟任何憑證檔。統計只存在本機，第二層只上傳每日加總 |
