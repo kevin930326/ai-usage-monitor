@@ -42,7 +42,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/mac-stats-switch-dark.gif">
-    <img src="docs/images/mac-stats-switch-light.gif" width="265" alt="統計卡片在全部與各服務之間切換">
+    <img src="docs/images/mac-stats-switch-light.gif" width="265" alt="統計卡片在全部、Claude、Codex 之間切換">
   </picture>
   &nbsp;&nbsp;
   <picture>

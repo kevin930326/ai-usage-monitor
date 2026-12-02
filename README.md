@@ -42,7 +42,7 @@ See how much of your **Claude**, **Codex** and **Gemini** usage limits is left â
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/mac-stats-switch-dark.gif">
-    <img src="docs/images/mac-stats-switch-light.gif" width="265" alt="The statistics card switching between All and each service">
+    <img src="docs/images/mac-stats-switch-light.gif" width="265" alt="The statistics card switching between All, Claude and Codex">
   </picture>
   &nbsp;&nbsp;
   <picture>
