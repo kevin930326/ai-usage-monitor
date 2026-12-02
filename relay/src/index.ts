@@ -197,7 +197,7 @@ function sanitizeProvider(p: unknown): Result<Fields> {
 
 /**
  * 驗證快照並以白名單重建（C-12）：只保存 schema 定義的欄位，未知欄位一律移除，
- * 即使收集器出錯誤帶 token 或其他資料也不會被保存、被讀取端拿到（README「隱私與安全」）。
+ * 即使收集器出錯誤帶 token 或其他資料也不會被保存、被讀取端拿到（docs/privacy.md）。
  * 收集器在同一個 schema_version 新增欄位時，要先更新這裡並部署，否則新欄位會被丟掉。
  */
 export function sanitizeSnapshot(data: unknown): Result<Fields> {
