@@ -83,7 +83,7 @@
 |---|---|---|---|
 | [Mac](#mac) | 選單列、瀏海、Token 統計 | Apple 晶片的 Mac | 約 3 分鐘 |
 | [iPhone 與 Apple Watch](#iphone-與-apple-watch) | 鎖定畫面、小工具、手錶 | 先完成 Mac、免費的 Cloudflare 帳號、Xcode、免費 Apple ID | 約 20 分鐘 |
-| [Windows](#windows) | 這台 PC 的 Token 統計與額度 | Windows 10／11 | 約 5 分鐘 |
+| [Windows](#windows) | 這台 PC 的 Token 統計 | Windows 10／11 | 約 5 分鐘 |
 
 不需要付費的 Apple Developer 帳號；資料只會送到你自己 Cloudflare 帳號上的中繼。
 

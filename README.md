@@ -83,7 +83,7 @@ Sign in to the services you want to watch first: `claude` then `/login` for Clau
 |---|---|---|---|
 | [Mac](#mac) | Menu bar, notch, token statistics | Apple silicon Mac | ~3 min |
 | [iPhone and Apple Watch](#iphone-and-apple-watch) | Lock Screen, widgets, watch | The Mac step, a free Cloudflare account, Xcode, a free Apple ID | ~20 min |
-| [Windows](#windows) | That PC's token statistics and limits | Windows 10 / 11 | ~5 min |
+| [Windows](#windows) | That PC's token statistics | Windows 10 / 11 | ~5 min |
 
 No paid Apple Developer account is needed, and your data only goes to a relay on your own Cloudflare account.
 
