@@ -27,7 +27,7 @@ README 的「隱私與安全」是摘要；這份列出每個元件讀取的檔�
 | iPhone、小工具、手錶 | 你的中繼 `GET /usage` | 用量快照 | — |
 | iPhone App | 相機（只在按「掃描 QR 碼」時，VisionKit） | 只認 `aiusage-pair:v1:` 開頭的配對 QR 碼（中繼網址與讀取密鑰） | 其他 QR 碼與畫面內容 |
 
-對話紀錄的規則（[ADR-0009](adr/0009-local-history-and-token-stats.md) 第 3 節）：只列舉上表的一般檔案，不跟隨符號連結；每一行先以位元組比對篩選，解析成 JSON 後**立刻**只取白名單欄位、不保留原始行；超過 4 MB 的行略過。資料庫的 `file_key` 只用檔名中的 UUID，不含專案資料夾名稱；模型名稱只收 `claude-`、`gpt-`、`codex-`、`o` 加數字開頭的，其他記為 `other`。例外只記錄類別名稱與檔案序號，不記錄檔名、路徑或行內容。限制：JSON 無法只解析部分欄位，篩選過的行仍會整行載入記憶體再丟棄。
+對話紀錄的規則（[ADR-0009](adr/0009-local-history-and-token-stats.md) 第 3 節）：只列舉上表的一般檔案，不跟隨符號連結；每一行先以位元組比對篩選，解析成 JSON 後**立刻**只取白名單欄位、不保留原始行；超過 4 MB 的行略過。資料庫的 `file_key` 只用檔名中的 UUID，不含專案資料夾名稱；模型名稱只收 `claude-`、`gpt-`、`codex-`、`gemini-`、`o` 加數字開頭的，其他記為 `other`。例外只記錄類別名稱與檔案序號，不記錄檔名、路徑或行內容。限制：JSON 無法只解析部分欄位，篩選過的行仍會整行載入記憶體再丟棄。
 
 **從不讀取**：`~/.codex/auth.json`、`~/.claude/.credentials.json`、Keychain 的 `Claude Code-credentials`、瀏覽器 cookie、`~/.claude.json`、`settings.json`、`config.toml`、`history.jsonl`、`tool-results/`、`~/.codex/*.sqlite`，以及上表以外的任何檔案。收集器有測試掃描原始碼確認不讀憑證，並確認檔案列舉只回傳上表的檔案。
 
@@ -37,7 +37,7 @@ README 的「隱私與安全」是摘要；這份列出每個元件讀取的檔�
 |---|---|---|
 | 收集器 | `~/Library/Application Support/AIUsageMonitor/usage.json` | 最新快照（與上傳的內容相同，另有 `local_status`：只在本機顯示的提醒，例如損壞的歷史檔已改名、磁碟空間不足） |
 | 收集器 | `~/Library/Application Support/AIUsageMonitor/history.sqlite3`（含 `-wal`、`-shm`，權限 `0600`） | 額度歷史：每 5 分鐘每個額度一筆「時間、服務、額度 id、已用 %、重置時間」與每次收集是否成功；Token 統計：每天／每小時 × 服務 × 模型的四種 Token 數（Codex 另有推理明細）、任務數與任務時間、個人紀錄、各紀錄檔讀到哪裡（以 UUID 識別）、已計入的訊息與任務 ID；隨機裝置 ID、裝置名稱固定為「這台 Mac」、保留期間。**不存**方案名稱、錯誤訊息、帳號資訊、對話內容、路徑或專案名稱。預設保留 1 年，35 天前的額度歷史降為每小時一筆 |
-| 收集器 | `~/Library/Application Support/AIUsageMonitor/service-status.json`（`0600`） | 兩家狀態頁的精簡結果（見上表） |
+| 收集器 | `~/Library/Application Support/AIUsageMonitor/service-status.json`（`0600`） | 三家狀態頁的精簡結果（見上表） |
 | 收集器的安裝腳本 | `config.json`、`~/Library/LaunchAgents/io.github.kevin930326.ai-usage-monitor.plist` | 設定；launchd 排程 |
 | App 內建的收集器（`usage_collector.setup`） | `config.json` | `claude`／`codex` 路徑、啟用的服務；在 App 註冊收集器或設定精靈按「重新檢查」時（內建收集器執行中）寫入，保留其他欄位 |
 | `setup-relay.sh` | Keychain `AIUsageMonitor-relay-write`、`config.json`、`relay/wrangler.local.toml`（不進版控） | 中繼寫入密鑰；中繼網址；KV 的 id 與 Worker 名稱 |
@@ -93,7 +93,7 @@ Debug 版本的示範模式、截圖工具與環境變數覆寫（`AUM_*`）都�
 
 - 手錶的設定只在手錶 App 開啟、且 iPhone 在附近時同步。在 iPhone 改了網址或密鑰後，要打開一次手錶 App 才會套用。
 - Mac 選單列 App 不開沙盒（需要讀取 `~/Library/Application Support`），以 Sign to Run Locally 簽署、未開 Hardened Runtime。它不連網，也不讀任何 token 或對話紀錄。
-- Token 統計只算這台 Mac 的 Claude Code 與 Codex CLI；網頁、手機 App、其他電腦與雲端 session 不在內（面板標「這台 Mac」）。
+- Token 統計只算這台 Mac 的 Claude Code、Codex CLI 與 Antigravity；網頁、手機 App、其他電腦與雲端 session 不在內（面板標「這台 Mac」）。
 - **「背景執行中」是從行程樹猜的**：一輪結束時，AI 這一輪啟動的子行程還在（例如 `gh run watch`、背景 shell），角色會顯示「背景執行中」而不是睡著。只用行程 ID、父行程 ID 與啟動時間，不讀指令列或內容。這一輪第一次啟動的伺服器（MCP、開發伺服器）也算，最多 30 分鐘；自己脫離 AI 的指令（`nohup … &`、`setsid`、`start`）會漏掉。見 [ADR-0017](adr/0017-agent-hooks.md) 第 7 節。
 - **切到終端機或編輯器會把兩個 AI 的「完成」都標成已看**：App 只知道哪個程式在前面（bundle ID 或檔名，不讀視窗標題），不知道終端機裡跑的是哪個 AI，所以切過去 3 秒就會清掉 Claude Code 與 Codex 未看的「完成」。「需要你」與錯誤不會這樣被清掉。見 ADR-0017 第 8 節。
 - **角色跟著所有電腦，會晚幾分鐘**：開了跨裝置同步時，其他電腦上的 AI 也會讓角色舉手、難過或醒著；只有別台在工作時，角色泡泡旁邊會多一台小電腦。狀態經過中繼，可能晚約 6 分鐘；中繼 20 分鐘沒收到那台電腦的消息後，它的「工作中」「需要你」就不再算。這台電腦另一個資料夾的舊收集器還在跑（或 `history.sqlite3` 重建過）時，舊裝置會以「另一台電腦」出現，可能讓角色一直醒著。見 [ADR-0019](adr/0019-windows-agent-state-and-sync.md) 第 2 節。
