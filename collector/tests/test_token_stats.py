@@ -965,6 +965,17 @@ class ClaudeTest(TokenStatsTestCase):
             self.scan()
         self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
 
+    def test_two_prompts_in_the_same_second_are_two_tasks(self):
+        # 第 2 輪審查 C-02：兩則真人訊息與中間的回覆都在同一秒（時間只取到秒）：仍是兩個任務，分輪讀也一樣
+        lines = [claude_user(T0 + 0.1, origin="human"), claude_assistant("b1", T0 + 0.5, out=1),
+                 claude_user(T0 + 0.9, origin="human"), claude_assistant("b2", T0 + 50, out=1)]
+        self.write(self.claude_file(), *lines[:2])
+        self.scan()
+        self.write(self.claude_file(), *lines[2:])
+        self.scan()
+        self.assertEqual(self.tasks(), {"b1": 0, "b2": 50})
+        self.assertEqual(self.tasks(self.fresh((self.claude_file(), "claude"))), {"b1": 0, "b2": 50})
+
     def test_tasks_recounted_with_subagents_after_upgrade(self):
         # 第 2 版規則（不看子代理）記下兩個任務；升級後子代理檔也重讀，併成一個，Token 不變
         self.background_session()

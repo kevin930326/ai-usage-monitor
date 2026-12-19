@@ -55,7 +55,7 @@ SEEN_TABLES = ("seen_ids", "seen_tasks", "file_tokens")
 # Claude 任務的組合材料（ADR-0009「任務時間」），和去重表一樣只留時間窗內的列、只有時間與 ID：
 # - claude_spans：每個紀錄檔（主對話、子代理檔，主檔裡的 sidechain 行另記一份）有回覆的時段，
 #   相鄰兩筆回覆不超過 TASK_IDLE_SECONDS 就算同一段；agent = 1 是子代理
-# - claude_segments：主紀錄檔裡每則真人訊息開始的一段：訊息時間、第一則回覆的 ID（任務 ID）、模型、最後一筆回覆
+# - claude_segments：主紀錄檔裡每則真人訊息開始的一段：第一則回覆的 ID（任務 ID，段落以它識別）、訊息時間、模型、最後一筆回覆
 # - claude_merged：併進前一個任務的段落（它的第一則回覆 ID）：同一段在別的副本裡也不再算成獨立的任務
 TASK_TABLES = ("claude_spans", "claude_segments", "claude_merged")  # claude_dirty 不分日期、組合完就刪
 _TASK_DDL = (
@@ -64,7 +64,7 @@ _TASK_DDL = (
     "CREATE INDEX IF NOT EXISTS claude_spans_file ON claude_spans (file_key, start)",
     "CREATE INDEX IF NOT EXISTS claude_spans_session ON claude_spans (session, agent)",
     "CREATE TABLE IF NOT EXISTS claude_segments (file_key TEXT NOT NULL, session TEXT NOT NULL, prompt INTEGER NOT NULL,"
-    " task TEXT NOT NULL, model TEXT NOT NULL, last INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (file_key, prompt))",
+    " task TEXT NOT NULL, model TEXT NOT NULL, last INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (file_key, task))",
     "CREATE INDEX IF NOT EXISTS claude_segments_session ON claude_segments (session)",
     "CREATE TABLE IF NOT EXISTS claude_merged (id TEXT PRIMARY KEY, day TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS claude_dirty (session TEXT PRIMARY KEY)",
@@ -538,7 +538,7 @@ def _save_segment(conn: sqlite3.Connection, totals: Totals, st: FileState, sessi
             or session is None or totals.too_old(prompt):
         return
     conn.execute("INSERT INTO claude_segments (file_key, session, prompt, task, model, last, day)"
-                 " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (file_key, prompt) DO UPDATE SET last = max(last, excluded.last)",
+                 " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (file_key, task) DO UPDATE SET last = max(last, excluded.last)",
                  (f.key, session, prompt, task, model, last, _day_hour(prompt)[0]))
 
 
@@ -632,8 +632,9 @@ def _assemble_tasks(conn: sqlite3.Connection, totals: Totals, file_key: str, ses
       這則訊息是「插話」：它的段落併進前一個任務，原本算成獨立任務的那筆扣掉（claude_merged 記下，副本也不再算）
     - 任務時間 = 最後一筆回覆 − 第一則訊息 − 其間主對話與子代理都沒有活動、超過 TASK_IDLE_SECONDS 的空檔
     子代理的活動只會增加，所以任務只會合併、變長，不會再拆開或變短，和讀取順序無關。"""
-    segments = conn.execute("SELECT prompt, task, model, last, day FROM claude_segments WHERE file_key = ? ORDER BY prompt",
-                            (file_key,)).fetchall()
+    # 段落以第一則回覆的 ID 識別（時間只到秒，同一秒的兩則訊息也是兩段；第 2 輪 C-02），同一秒的依寫入順序
+    segments = conn.execute("SELECT prompt, task, model, last, day FROM claude_segments WHERE file_key = ?"
+                            " ORDER BY prompt, rowid", (file_key,)).fetchall()
     if not segments:
         return
     agents = conn.execute("SELECT start, end FROM claude_spans WHERE session = ? AND agent = 1", (session,)).fetchall()
