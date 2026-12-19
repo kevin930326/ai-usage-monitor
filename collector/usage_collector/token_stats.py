@@ -56,7 +56,8 @@ SEEN_TABLES = ("seen_ids", "seen_tasks", "file_tokens")
 # - claude_spans：每個紀錄檔（主對話、子代理檔，主檔裡的 sidechain 行另記一份）有回覆的時段，
 #   相鄰兩筆回覆不超過 TASK_IDLE_SECONDS 就算同一段；agent = 1 是子代理
 # - claude_segments：主紀錄檔裡每則真人訊息開始的一段：第一則回覆的 ID（任務 ID，段落以它識別）、訊息時間、模型、最後一筆回覆
-# - claude_merged：併進前一個任務的段落（它的第一則回覆 ID）：同一段在別的副本裡也不再算成獨立的任務
+# - claude_merged：併進前一個任務的段落（它的第一則回覆 ID）與併進的任務：同一段在別的副本裡也不再算成獨立的任務，
+#   副本從這段開始、又寫得比原檔久時，新增的回覆延長併進的那個任務
 TASK_TABLES = ("claude_spans", "claude_segments", "claude_merged")  # claude_dirty 不分日期、組合完就刪
 _TASK_DDL = (
     "CREATE TABLE IF NOT EXISTS claude_spans (file_key TEXT NOT NULL, session TEXT NOT NULL, agent INTEGER NOT NULL,"
@@ -66,7 +67,8 @@ _TASK_DDL = (
     "CREATE TABLE IF NOT EXISTS claude_segments (file_key TEXT NOT NULL, session TEXT NOT NULL, prompt INTEGER NOT NULL,"
     " task TEXT NOT NULL, model TEXT NOT NULL, last INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (file_key, task))",
     "CREATE INDEX IF NOT EXISTS claude_segments_session ON claude_segments (session)",
-    "CREATE TABLE IF NOT EXISTS claude_merged (id TEXT PRIMARY KEY, day TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS claude_segments_task ON claude_segments (task)",
+    "CREATE TABLE IF NOT EXISTS claude_merged (id TEXT PRIMARY KEY, target TEXT NOT NULL, day TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS claude_dirty (session TEXT PRIMARY KEY)",
 )
 
@@ -577,9 +579,15 @@ def _assemble_sessions(conn: sqlite3.Connection, now: int, cutoffs: tuple[str, s
                 totals = Totals(device_id, now)
                 totals.seen_cutoff = history.meta(conn, "seen_cutoff_day")
                 totals.recount_from = history.meta(conn, "task_recount_from")
-                for (key,) in conn.execute("SELECT DISTINCT file_key FROM claude_segments WHERE session = ?",
-                                           (session,)).fetchall():
-                    _assemble_tasks(conn, totals, key, session)
+                keys = [r[0] for r in conn.execute("SELECT DISTINCT file_key FROM claude_segments WHERE session = ?",
+                                                    (session,)).fetchall()]
+                # 一個檔案新併掉的段落會影響同一個工作階段的其他檔案（副本）：組合到沒有新的合併為止
+                for _ in range(len(keys) + 1):
+                    before = conn.execute("SELECT count(*) FROM claude_merged").fetchone()[0]
+                    for key in keys:
+                        _assemble_tasks(conn, totals, key, session)
+                    if len(keys) == 1 or conn.execute("SELECT count(*) FROM claude_merged").fetchone()[0] == before:
+                        break
                 totals.flush(conn, None, cutoffs)
                 if totals.task_keys:
                     _refresh_longest(conn, totals)
@@ -639,31 +647,56 @@ def _assemble_tasks(conn: sqlite3.Connection, totals: Totals, file_key: str, ses
         return
     agents = conn.execute("SELECT start, end FROM claude_spans WHERE session = ? AND agent = 1", (session,)).fetchall()
     running, running_starts = _blocks(agents, 0)
-    activity, activity_starts = _blocks(
-        agents + conn.execute("SELECT start, end FROM claude_spans WHERE file_key = ?", (file_key,)).fetchall(),
-        TASK_IDLE_SECONDS)
-    merged = {r[0] for r in conn.execute(
-        "SELECT id FROM claude_merged WHERE id IN (SELECT task FROM claude_segments WHERE file_key = ?)", (file_key,))}
+    activity: dict[tuple[str, ...], tuple[list[list[int]], list[int]]] = {}
+
+    def blocks(*keys: str) -> tuple[list[list[int]], list[int]]:
+        """主對話與子代理的活動區塊；副本延長別的檔案裡的任務時，加上那個檔案的時段"""
+        if keys not in activity:
+            own = [r for k in keys for r in conn.execute(
+                "SELECT start, end FROM claude_spans WHERE file_key = ?", (k,)).fetchall()]
+            activity[keys] = _blocks(agents + own, TASK_IDLE_SECONDS)
+        return activity[keys]
+
+    merged = dict(conn.execute("SELECT id, target FROM claude_merged WHERE id IN"
+                               " (SELECT task FROM claude_segments WHERE file_key = ?)", (file_key,)).fetchall())
     groups: list[list] = []
     for prompt, task, model, last, day in segments:
         if not groups and task in merged:
-            continue  # 副本從已併掉的段落開始：它的時間已算在原本的任務裡，不再算成獨立的任務（審查 C-01）
+            # 副本從已併掉的段落開始（第 1 輪 C-01、第 2 輪 C-01）：不算成獨立的任務；它比原檔多出來的回覆
+            # 延長併進的那個任務（以那個任務開頭的段落與檔案計算）。找不到時略過（它的時間已算在原本的任務裡）
+            head = _merge_target(conn, merged[task])
+            if head is not None:
+                head_prompt, head_task, head_model, head_file = head
+                groups.append([head_prompt, head_task, head_model, last, [], head_file])
+            continue
         if groups and (task in merged or _inside(running, running_starts, prompt)):
             groups[-1][3] = max(groups[-1][3], last)
             groups[-1][4].append((task, day))
         else:
-            groups.append([prompt, task, model, last, []])
-    for prompt, task, model, last, followers in groups:
+            groups.append([prompt, task, model, last, [], file_key])  # 開頭、任務 ID、模型、最後回覆、併進來的段落、開頭所在檔案
+    for prompt, task, model, last, followers, head_file in groups:
+        keys = tuple(dict.fromkeys((file_key, head_file)))
         for follower, day in followers:
             if follower not in merged:
-                _merge_task(conn, totals, follower, day)
-        _count_task(conn, totals, "claude", task, prompt, model,
-                    last - prompt - _idle(prompt, last, activity, activity_starts))
+                _merge_task(conn, totals, follower, day, task)
+        _count_task(conn, totals, "claude", task, prompt, model, last - prompt - _idle(prompt, last, *blocks(*keys)))
 
 
-def _merge_task(conn: sqlite3.Connection, totals: Totals, task_id: str, day: str) -> None:
-    """這個段落併進前一個任務：記在 claude_merged；已算成獨立任務的那筆從 seen_tasks（重算中是暫存表）扣掉。"""
-    conn.execute("INSERT OR IGNORE INTO claude_merged (id, day) VALUES (?, ?)", (task_id, day))
+def _merge_target(conn: sqlite3.Connection, target: str) -> tuple[int, str, str, str] | None:
+    """併進的任務開頭的段落：（訊息時間、任務 ID、模型、所在檔案）。那個任務後來又併進更早的任務時跟著往前找。"""
+    for _ in range(100):
+        row = conn.execute("SELECT target FROM claude_merged WHERE id = ?", (target,)).fetchone()
+        if row is None:
+            break
+        target = row[0]
+    head = conn.execute("SELECT prompt, task, model, file_key FROM claude_segments WHERE task = ? ORDER BY rowid LIMIT 1",
+                        (target,)).fetchone()
+    return None if head is None else (head[0], head[1], head[2], head[3])
+
+
+def _merge_task(conn: sqlite3.Connection, totals: Totals, task_id: str, day: str, target: str) -> None:
+    """這個段落併進前一個任務 `target`：記在 claude_merged；已算成獨立任務的那筆從 seen_tasks（重算中是暫存表）扣掉。"""
+    conn.execute("INSERT OR IGNORE INTO claude_merged (id, target, day) VALUES (?, ?, ?)", (task_id, target, day))
     if totals.recount_from is not None:
         conn.execute("DELETE FROM task_recount WHERE id = ?", (task_id,))
         return

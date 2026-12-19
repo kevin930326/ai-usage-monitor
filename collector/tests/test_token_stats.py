@@ -965,6 +965,32 @@ class ClaudeTest(TokenStatsTestCase):
             self.scan()
         self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
 
+    def test_copy_that_continues_after_the_merged_segment_extends_the_task(self):
+        # 第 2 輪審查 C-01：只從被併段落（a2）開始、又比主檔多一則回覆（a4，T0 + 4 小時）的副本：
+        # 不增加任務數，a1 延長到 a4；先讀副本或先讀主檔都一樣
+        copy = self.project / f"{SESSION}.orphaned-x.jsonl"
+        lines = [claude_user(T0 + HOUR, origin="human"), claude_assistant("a2", T0 + HOUR + 20, out=1),
+                 claude_assistant("a3", T0 + 3 * HOUR + 60, out=1), claude_assistant("a4", T0 + 4 * HOUR, out=1)]
+        for copy_first in (True, False):
+            with self.subTest(copy_first=copy_first):
+                for p in (copy, self.claude_file(), self.agent_file()):
+                    p.unlink(missing_ok=True)
+                self.path.unlink(missing_ok=True)
+                self.background_session()
+                main = self.claude_file().read_bytes()
+                if copy_first:
+                    self.claude_file().unlink()
+                    self.write(copy, *lines)
+                    self.scan()
+                    self.claude_file().write_bytes(main)
+                else:
+                    self.scan()
+                    self.write(copy, *lines)
+                self.scan()
+                self.scan()
+                self.assertEqual(self.tasks(), {"a1": 4 * HOUR})
+                self.assertEqual(self.totals("claude")[5:], (1, 4 * HOUR))
+
     def test_two_prompts_in_the_same_second_are_two_tasks(self):
         # 第 2 輪審查 C-02：兩則真人訊息與中間的回覆都在同一秒（時間只取到秒）：仍是兩個任務，分輪讀也一樣
         lines = [claude_user(T0 + 0.1, origin="human"), claude_assistant("b1", T0 + 0.5, out=1),
