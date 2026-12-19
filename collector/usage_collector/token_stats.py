@@ -491,12 +491,15 @@ def _is_agent(f: LogFile) -> bool:
     return f.key.startswith("claude:agent-")
 
 
-def _session(f: LogFile) -> str:
+_SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _session(f: LogFile) -> str | None:
     """紀錄檔所屬的工作階段：主紀錄檔是檔名的 UUID（副本的 .orphaned-…、#inode 不算），
-    子代理檔是它所在的 <工作階段>/subagents/ 的上一層資料夾名稱"""
-    if _is_agent(f):
-        return Path(f.path).parent.parent.name
-    return f.key.removeprefix("claude:")[:36]
+    子代理檔是它所在的 <工作階段>/subagents/ 的上一層資料夾名稱。不是 UUID 時為 None：那個名稱可能是專案或
+    帳號名稱，不存進資料庫，那個子代理檔也不拿來組合任務（Token 照算；審查 C-02）"""
+    name = Path(f.path).parent.parent.name if _is_agent(f) else f.key.removeprefix("claude:")[:36]
+    return name if _SESSION_ID.match(name) else None
 
 
 def _extend_span(st: FileState, name: str, ts: int) -> None:
@@ -527,15 +530,15 @@ def _save_span(conn: sqlite3.Connection, totals: Totals, file_key: str, session:
                  (file_key, session, int(agent), start, end, _day_hour(start)[0]))
 
 
-def _save_segment(conn: sqlite3.Connection, totals: Totals, st: FileState, f: LogFile) -> None:
+def _save_segment(conn: sqlite3.Connection, totals: Totals, st: FileState, session: str | None, f: LogFile) -> None:
     """把 state 裡目前的段落（有回覆了才有）寫入 claude_segments；同一段再寫只更新最後一筆回覆。"""
     prompt, task, model, last = (st.state.get(k) for k in ("prompt", "task", "model", "last"))
     if not (type(prompt) is int and isinstance(task, str) and isinstance(model, str) and type(last) is int) \
-            or totals.too_old(prompt):
+            or session is None or totals.too_old(prompt):
         return
     conn.execute("INSERT INTO claude_segments (file_key, session, prompt, task, model, last, day)"
                  " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (file_key, prompt) DO UPDATE SET last = max(last, excluded.last)",
-                 (f.key, _session(f), prompt, task, model, last, _day_hour(prompt)[0]))
+                 (f.key, session, prompt, task, model, last, _day_hour(prompt)[0]))
 
 
 def _claude_done(conn: sqlite3.Connection, totals: Totals, st: FileState, f: LogFile) -> None:
@@ -543,7 +546,10 @@ def _claude_done(conn: sqlite3.Connection, totals: Totals, st: FileState, f: Log
     （這次掃描最後、每個工作階段一次：`_assemble_sessions`）。子代理檔變了也要：它的活動可能讓主對話裡的訊息
     改成「插話」、讓空檔不再算空檔。標記存在資料庫裡，中途中斷時下一輪照樣組合。"""
     session, agent = _session(f), _is_agent(f)
-    _save_segment(conn, totals, st, f)
+    if session is None:
+        st.state.pop("spans", None)
+        return
+    _save_segment(conn, totals, st, session, f)
     for item in [*st.state.pop("spans", []), *(
             [n, *st.state[n]] for n in ("span", "side") if isinstance(st.state.get(n), list))]:
         if isinstance(item, list) and len(item) == 3 and type(item[1]) is int and type(item[2]) is int:
@@ -794,7 +800,7 @@ def _claude_line(conn, totals: Totals, st: FileState, line: bytes, counters: Cou
         del obj, message, content
         if ts is not None and not sidechain and not agent and not meta and not tool_result and not compact_summary \
                 and not automated:
-            _save_segment(conn, totals, st, f)
+            _save_segment(conn, totals, st, _session(f), f)
             for key in ("task", "model", "last"):
                 st.state.pop(key, None)
             st.state["prompt"] = ts

@@ -898,6 +898,23 @@ class ClaudeTest(TokenStatsTestCase):
                 self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
                 self.assertEqual(self.totals("claude")[5:], (1, 3 * HOUR + 60))
 
+    def test_subagent_folder_that_is_not_a_session_id_is_not_stored(self):
+        # 審查 C-02：子代理檔的上層資料夾不是工作階段 UUID 時（可能是專案或帳號名稱），不存那個名稱、
+        # 也不拿來組合任務；Token 照算
+        self.background_session()
+        agent = self.agent_file().read_bytes()
+        self.agent_file().unlink()
+        odd = self.project / "secret-project-folder fake.person@example.com" / "subagents" / "agent-2.jsonl"
+        odd.parent.mkdir(parents=True)
+        odd.write_bytes(agent)
+        self.scan()
+        with self.db() as c:
+            dump = "\n".join(c.iterdump())
+        for secret in ("secret-project-folder", "fake.person@example.com"):
+            self.assertNotIn(secret, dump + self.stderr.getvalue())
+        self.assertEqual(set(self.tasks()), {"a1", "a2"})
+        self.assertEqual(self.totals("claude")[3], 3 + 6)  # 主對話 3 則、子代理 6 則回覆的 output
+
     def test_tasks_recounted_with_subagents_after_upgrade(self):
         # 第 2 版規則（不看子代理）記下兩個任務；升級後子代理檔也重讀，併成一個，Token 不變
         self.background_session()
