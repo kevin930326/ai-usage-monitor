@@ -144,7 +144,7 @@ codex app-server --listen stdio://   # 送出 initialize → initialized → acc
 | `records` | 個人紀錄（不隨保留期間刪除）：`total_tokens`、`best_day_tokens`、`longest_task_seconds`、`longest_streak_days`、含快取讀取的 `total_tokens_cached`、`best_day_tokens_cached`，以及加上 `:claude`／`:codex` 的各服務版本 |
 | `scan_state` | 每個紀錄檔讀到哪裡（inode、大小、mtime、offset、Codex 的來源與上一筆累計值、跨次掃描的任務狀態） |
 | `seen_ids`／`seen_tasks` | 已計入的訊息、回應與任務 ID 與當時的數值（去重與補差額）；只保留 90 天的時間窗（比時間窗舊的訊息不計算也不記錄，ADR-0009 第 4 節） |
-| `claude_spans`／`claude_segments`／`claude_merged`／`claude_dirty` | 組合 Claude 任務的材料：各紀錄檔（含子代理）有回覆的時段、每則真人訊息開始的段落、併進前一個任務的段落、這輪要重新組合的工作階段；只有時間與 ID，與去重表同一個時間窗 |
+| `claude_spans`／`claude_segments`／`claude_merged`／`claude_dirty` | 組合 Claude 任務的材料：各紀錄檔（含子代理）有回覆的時段、每則真人訊息開始的段落、併進前一個任務的段落與併進的任務、這輪要重新組合的工作階段；只有時間與 ID，與去重表同一個時間窗 |
 | `file_tokens` | 每個 Codex 紀錄檔對加總的貢獻；檔案被改寫或改用 `token_usage_record` 時先扣掉再重算 |
 
 - 主數字（「Token」）= `input + cache_write + output`，`cache_read` 不計入。
