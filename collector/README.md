@@ -144,10 +144,11 @@ codex app-server --listen stdio://   # 送出 initialize → initialized → acc
 | `records` | 個人紀錄（不隨保留期間刪除）：`total_tokens`、`best_day_tokens`、`longest_task_seconds`、`longest_streak_days`、含快取讀取的 `total_tokens_cached`、`best_day_tokens_cached`，以及加上 `:claude`／`:codex` 的各服務版本 |
 | `scan_state` | 每個紀錄檔讀到哪裡（inode、大小、mtime、offset、Codex 的來源與上一筆累計值、跨次掃描的任務狀態） |
 | `seen_ids`／`seen_tasks` | 已計入的訊息、回應與任務 ID 與當時的數值（去重與補差額）；只保留 90 天的時間窗（比時間窗舊的訊息不計算也不記錄，ADR-0009 第 4 節） |
+| `claude_spans`／`claude_segments`／`claude_merged`／`claude_dirty` | 組合 Claude 任務的材料：各紀錄檔（含子代理）有回覆的時段、每則真人訊息開始的段落、併進前一個任務的段落、這輪要重新組合的工作階段；只有時間與 ID，與去重表同一個時間窗 |
 | `file_tokens` | 每個 Codex 紀錄檔對加總的貢獻；檔案被改寫或改用 `token_usage_record` 時先扣掉再重算 |
 
 - 主數字（「Token」）= `input + cache_write + output`，`cache_read` 不計入。
-- Claude 以 `message.id` 去重，串流被切在兩次掃描之間時補差額；`--resume` 與舊副本靠 `seen_ids` 跨檔去重。任務：真人提示到下一個真人提示之前最後一則回覆，扣掉其間超過 1 小時沒有動靜的空檔（含提示到第一筆回覆），不設上限；對話壓縮的摘要與自動送出的訊息（`origin.kind`／`turnOrigin` 不是 `human`，例如背景工作完成通知）不算真人提示，不會切開任務。
+- Claude 以 `message.id` 去重，串流被切在兩次掃描之間時補差額；`--resume` 與舊副本靠 `seen_ids` 跨檔去重。任務：真人提示到下一個真人提示之前最後一則回覆，扣掉其間超過 1 小時沒有動靜的空檔（含提示到第一筆回覆），不設上限；對話壓縮的摘要與自動送出的訊息（`origin.kind`／`turnOrigin` 不是 `human`，例如背景工作完成通知）不算真人提示，不會切開任務。子代理（`subagents/agent-*.jsonl`）有回覆的時間也算動靜；子代理還在跑時送出的真人訊息是插話，不開始新任務（以 `claude_spans`、`claude_segments` 在每輪最後組合）。
 - Codex 每個檔案只用一種來源：有 `token_usage_record` 就用它（以 `response_id` 去重），否則用 `token_count` 相鄰兩筆累計值的正差值（變小時視為 compaction，重新起算）。
 - 首次掃描每次執行最多處理 64 MB 或 15 秒，進度寫在 `meta.first_scan_progress`，完成時 `meta.first_scan_done = 1`；以 `nice` 執行。無法解析與過長（> 4 MB）的行略過並計數（`meta.token_bad_lines`、`token_long_lines`）。
 - 與額度歷史一樣是附加功能：資料庫被鎖住時整次放棄、只記一行日誌，不影響 `usage.json`、上傳與結束碼。

@@ -813,6 +813,88 @@ class ClaudeTest(TokenStatsTestCase):
                           self.without_extra_days(self.table("hourly_tokens"))), expected)
         self.assertEqual(self.totals("claude")[5:], (3, 1000 + 900 + 1500))
 
+    # 子代理與任務（使用者 2026-12-20 決定）：子代理的活動也算動靜；子代理還在跑時送出的真人訊息不開始新任務
+
+    def agent_file(self, name="1"):
+        return self.project / SESSION / "subagents" / f"agent-{name}.jsonl"
+
+    def tasks(self, path=None):
+        with self.db(path) as c:
+            return dict(c.execute("SELECT id, seconds FROM seen_tasks WHERE provider = 'claude'").fetchall())
+
+    def background_session(self, agent_from=T0 + 120, agent_to=T0 + 3 * HOUR):
+        """真人訊息 T0 → 回覆 a1；子代理每 30 分鐘回覆一次（agent_from 到 agent_to）；
+        T0 + 1 小時你插話 → 回覆 a2；子代理跑完後主對話回覆 a3（T0 + 3 小時 + 60 秒）。"""
+        self.write(self.claude_file(),
+                   claude_user(T0, origin="human"), claude_assistant("a1", T0 + 60, out=1),
+                   claude_user(T0 + HOUR, origin="human"), claude_assistant("a2", T0 + HOUR + 20, out=1),
+                   claude_assistant("a3", T0 + 3 * HOUR + 60, out=1))
+        times = range(agent_from, agent_to + 1, 30 * 60)
+        self.write(self.agent_file(), claude_user(agent_from - 10, sidechain=True),
+                   *(claude_assistant(f"s{i}", t, out=1, sidechain=True) for i, t in enumerate(times)))
+
+    def test_prompt_while_subagent_runs_does_not_split_the_task(self):
+        # 子代理在 T0 + 1 小時之前就在跑、之後還在跑：那則訊息是插話，整段是一個任務；子代理在跑的 2 小時也不算空檔
+        self.background_session()
+        self.scan()
+        self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+        self.assertEqual(self.totals("claude")[5:], (1, 3 * HOUR + 60))
+        self.assertEqual(self.records()["longest_task_seconds:claude"][0], 3 * HOUR + 60)
+
+    def test_prompt_after_subagents_finished_starts_a_new_task(self):
+        # 子代理在訊息之前就停了（最後一次回覆 T0 + 30 分鐘 + 120 秒）：照常開始新任務；
+        # a2 → a3 之間 2 小時完全沒有動靜，照舊扣掉
+        self.background_session(agent_to=T0 + 1800 + 120)
+        self.scan()
+        self.assertEqual(self.tasks(), {"a1": 60, "a2": 3 * HOUR + 60 - HOUR - (2 * HOUR + 40)})
+        self.assertEqual(self.totals("claude")[5], 2)
+
+    def test_subagent_started_by_the_new_prompt_does_not_merge(self):
+        # 子代理是那則訊息之後才開始的（它開的）：不是插話，照常開始新任務；但它在跑的時間不算空檔
+        self.background_session(agent_from=T0 + HOUR + 30)
+        self.scan()
+        self.assertEqual(self.tasks(), {"a1": 60, "a2": 3 * HOUR + 60 - HOUR})
+
+    def test_subagent_read_after_the_main_log_merges_later(self):
+        # 子代理檔晚一輪才讀到（或還沒寫出來）：先照兩個任務算，讀到後併成一個，每日／每小時與一次讀完相同
+        self.background_session()
+        agent = self.agent_file().read_bytes()
+        self.agent_file().unlink()
+        self.scan()
+        self.assertEqual(set(self.tasks()), {"a1", "a2"})
+        self.agent_file().write_bytes(agent)
+        self.scan()
+        self.scan()
+        self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+        fresh = self.fresh((self.claude_file(), "claude"), (self.agent_file(), "claude"))
+        for table in ("daily_tokens", "hourly_tokens", "seen_tasks"):
+            self.assertEqual(self.table(table), self.table(table, fresh), table)
+        self.assertEqual(self.records()["longest_task_seconds:claude"], self.records(fresh)["longest_task_seconds:claude"])
+
+    def test_tasks_recounted_with_subagents_after_upgrade(self):
+        # 第 2 版規則（不看子代理）記下兩個任務；升級後子代理檔也重讀，併成一個，Token 不變
+        self.background_session()
+        real = token_stats._save_span
+
+        def no_agents(conn, totals, file_key, session, agent, start, end):
+            if not agent:
+                real(conn, totals, file_key, session, agent, start, end)
+        with mock.patch.object(token_stats, "_save_span", no_agents):
+            self.scan()
+        self.assertEqual(set(self.tasks()), {"a1", "a2"})
+        tokens = self.totals("claude")[:5]
+        with self.db() as c:
+            c.execute("UPDATE meta SET value = '2' WHERE key = 'task_rules'")
+            c.commit()
+        for _ in range(20):
+            self.scan()
+            with self.db() as c:
+                if c.execute("SELECT value FROM meta WHERE key = 'task_rules'").fetchone()[0] == token_stats.TASK_RULES:
+                    break
+        self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+        self.assertEqual(self.totals("claude")[:5], tokens)
+        self.assertEqual(self.totals("claude")[5:], (1, 3 * HOUR + 60))
+
     def test_subagent_file_counts_tokens_only(self):
         self.write(self.project / SESSION / "subagents" / "agent-1.jsonl",
                    claude_user(T0, sidechain=True), claude_assistant("s1", T0 + 99, inp=4, out=4, sidechain=True))
