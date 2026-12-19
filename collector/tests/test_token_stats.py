@@ -813,6 +813,232 @@ class ClaudeTest(TokenStatsTestCase):
                           self.without_extra_days(self.table("hourly_tokens"))), expected)
         self.assertEqual(self.totals("claude")[5:], (3, 1000 + 900 + 1500))
 
+    # 子代理與任務（使用者 2026-12-20 決定）：子代理的活動也算動靜；子代理還在跑時送出的真人訊息不開始新任務
+
+    def agent_file(self, name="1"):
+        return self.project / SESSION / "subagents" / f"agent-{name}.jsonl"
+
+    def tasks(self, path=None):
+        with self.db(path) as c:
+            return dict(c.execute("SELECT id, seconds FROM seen_tasks WHERE provider = 'claude'").fetchall())
+
+    def background_session(self, agent_from=T0 + 120, agent_to=T0 + 3 * HOUR):
+        """真人訊息 T0 → 回覆 a1；子代理每 30 分鐘回覆一次（agent_from 到 agent_to）；
+        T0 + 1 小時你插話 → 回覆 a2；子代理跑完後主對話回覆 a3（T0 + 3 小時 + 60 秒）。"""
+        self.write(self.claude_file(),
+                   claude_user(T0, origin="human"), claude_assistant("a1", T0 + 60, out=1),
+                   claude_user(T0 + HOUR, origin="human"), claude_assistant("a2", T0 + HOUR + 20, out=1),
+                   claude_assistant("a3", T0 + 3 * HOUR + 60, out=1))
+        times = range(agent_from, agent_to + 1, 30 * 60)
+        self.write(self.agent_file(), claude_user(agent_from - 10, sidechain=True),
+                   *(claude_assistant(f"s{i}", t, out=1, sidechain=True) for i, t in enumerate(times)))
+
+    def test_prompt_while_subagent_runs_does_not_split_the_task(self):
+        # 子代理在 T0 + 1 小時之前就在跑、之後還在跑：那則訊息是插話，整段是一個任務；子代理在跑的 2 小時也不算空檔
+        self.background_session()
+        self.scan()
+        self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+        self.assertEqual(self.totals("claude")[5:], (1, 3 * HOUR + 60))
+        self.assertEqual(self.records()["longest_task_seconds:claude"][0], 3 * HOUR + 60)
+
+    def test_subagents_handing_over_at_the_prompt_do_not_merge(self):
+        # 第 3 輪審查 C-01：一個子代理剛好在訊息那一秒停、另一個剛好在那一秒開始：沒有一個子代理跨過訊息，
+        # 照常開始新任務（兩段時段相接不算「之前就在跑、之後還在跑」）
+        self.background_session(agent_to=T0 + 120)
+        self.write(self.agent_file(), claude_user(T0 + 110, sidechain=True),
+                   claude_assistant("s0", T0 + 120, out=1, sidechain=True),
+                   claude_assistant("s1", T0 + HOUR, out=1, sidechain=True))
+        self.write(self.agent_file("2"), claude_user(T0 + HOUR - 5, sidechain=True),
+                   claude_assistant("t0", T0 + HOUR, out=1, sidechain=True),
+                   claude_assistant("t1", T0 + 2 * HOUR, out=1, sidechain=True))
+        self.scan()
+        self.assertEqual(set(self.tasks()), {"a1", "a2"})
+
+    def test_prompt_after_subagents_finished_starts_a_new_task(self):
+        # 子代理在訊息之前就停了（最後一次回覆 T0 + 30 分鐘 + 120 秒）：照常開始新任務；
+        # a2 → a3 之間 2 小時完全沒有動靜，照舊扣掉
+        self.background_session(agent_to=T0 + 1800 + 120)
+        self.scan()
+        self.assertEqual(self.tasks(), {"a1": 60, "a2": 3 * HOUR + 60 - HOUR - (2 * HOUR + 40)})
+        self.assertEqual(self.totals("claude")[5], 2)
+
+    def test_subagent_started_by_the_new_prompt_does_not_merge(self):
+        # 子代理是那則訊息之後才開始的（它開的）：不是插話，照常開始新任務；但它在跑的時間不算空檔
+        self.background_session(agent_from=T0 + HOUR + 30)
+        self.scan()
+        self.assertEqual(self.tasks(), {"a1": 60, "a2": 3 * HOUR + 60 - HOUR})
+
+    def test_subagent_read_after_the_main_log_merges_later(self):
+        # 子代理檔晚一輪才讀到（或還沒寫出來）：先照兩個任務算，讀到後併成一個，每日／每小時與一次讀完相同
+        self.background_session()
+        agent = self.agent_file().read_bytes()
+        self.agent_file().unlink()
+        self.scan()
+        self.assertEqual(set(self.tasks()), {"a1", "a2"})
+        self.agent_file().write_bytes(agent)
+        self.scan()
+        self.scan()
+        self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+        fresh = self.fresh((self.claude_file(), "claude"), (self.agent_file(), "claude"))
+        for table in ("daily_tokens", "hourly_tokens", "seen_tasks"):
+            self.assertEqual(self.table(table), self.table(table, fresh), table)
+        self.assertEqual(self.records()["longest_task_seconds:claude"], self.records(fresh)["longest_task_seconds:claude"])
+
+    def test_copy_with_only_the_merged_segment_is_not_counted_again(self):
+        # 審查 C-01：只含被併掉那段（a2 開始）的副本，不論先讀副本或先讀主檔，都不再算成獨立的任務
+        self.background_session()
+        copy = self.project / f"{SESSION}.orphaned-x.jsonl"
+        for copy_first in (True, False):
+            with self.subTest(copy_first=copy_first):
+                for p in (copy, self.claude_file(), self.agent_file()):
+                    p.unlink(missing_ok=True)
+                self.path.unlink(missing_ok=True)
+                self.background_session()
+                lines = [claude_user(T0 + HOUR, origin="human"), claude_assistant("a2", T0 + HOUR + 20, out=1),
+                         claude_assistant("a3", T0 + 3 * HOUR + 60, out=1)]
+                main = self.claude_file().read_bytes()
+                if copy_first:
+                    self.claude_file().unlink()
+                    self.write(copy, *lines)
+                    self.scan()
+                    self.claude_file().write_bytes(main)
+                    self.scan()
+                else:
+                    self.scan()
+                    self.write(copy, *lines)
+                    self.scan()
+                self.scan()
+                self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+                self.assertEqual(self.totals("claude")[5:], (1, 3 * HOUR + 60))
+
+    def test_subagent_folder_that_is_not_a_session_id_is_not_stored(self):
+        # 審查 C-02：子代理檔的上層資料夾不是工作階段 UUID 時（可能是專案或帳號名稱），不存那個名稱、
+        # 也不拿來組合任務；Token 照算
+        self.background_session()
+        agent = self.agent_file().read_bytes()
+        self.agent_file().unlink()
+        odd = self.project / "secret-project-folder fake.person@example.com" / "subagents" / "agent-2.jsonl"
+        odd.parent.mkdir(parents=True)
+        odd.write_bytes(agent)
+        self.scan()
+        with self.db() as c:
+            dump = "\n".join(c.iterdump())
+        for secret in ("secret-project-folder", "fake.person@example.com"):
+            self.assertNotIn(secret, dump + self.stderr.getvalue())
+        self.assertEqual(set(self.tasks()), {"a1", "a2"})
+        self.assertEqual(self.totals("claude")[3], 3 + 6)  # 主對話 3 則、子代理 6 則回覆的 output
+
+    def test_assembly_is_fast_with_many_segments_and_subagents(self):
+        # 審查 C-03：一個工作階段 2 萬則訊息、1 萬段子代理時段，組合一次不到 1 秒（逐段比對全部時段要 8 秒左右）
+        self.scan()
+        with self.db() as c:
+            c.executemany("INSERT INTO claude_segments (file_key, session, prompt, task, model, last, day)"
+                          " VALUES ('claude:x', ?, ?, ?, 'm', ?, '2026-09-21')",
+                          ((SESSION, T0 + i * 600, f"t{i}", T0 + i * 600 + 300) for i in range(20000)))
+            c.executemany("INSERT INTO claude_spans (file_key, session, agent, start, end, day)"
+                          " VALUES (?, ?, 1, ?, ?, '2026-09-21')",
+                          ((f"claude:agent-{i}", SESSION, T0 + i * 1200 + 400, T0 + i * 1200 + 700) for i in range(10000)))
+            c.commit()
+        conn = sqlite3.connect(self.path)
+        try:
+            totals = token_stats.Totals("d", T0 + DAY)
+            started = time.monotonic()
+            token_stats._assemble_tasks(conn, totals, "claude:x", SESSION)
+            elapsed = time.monotonic() - started
+            merged = conn.execute("SELECT count(*) FROM claude_merged").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertLess(elapsed, 1.0)
+        # 每則奇數號訊息都落在子代理時段中間：併成 1 萬個任務
+        self.assertEqual(merged, 10000)
+        self.assertEqual(sum(b[5] for b in totals.buckets.values()), 10000)
+
+    def test_assembly_waits_when_the_time_budget_is_used_up(self):
+        # 審查 C-03：時間預算用完時不組合，工作階段留著標記、下一輪再組合；結果與一次完成相同
+        self.background_session()
+        self.scan(budget=token_stats.Budget(deadline=0))
+        with self.db() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM claude_dirty").fetchone()[0], 0)
+        self.agent_file().unlink()
+        self.claude_file().unlink()
+        self.path.unlink()
+        self.background_session()
+        real = token_stats._read_lines
+
+        def read_then_run_out(conn, f, fh, st, totals, budget, counters):
+            at_end = real(conn, f, fh, st, totals, budget, counters)
+            budget.deadline = 0  # 讀完這個檔案後時間就用完了
+            return at_end
+        with mock.patch.object(token_stats, "_read_lines", read_then_run_out):
+            self.scan()
+        with self.db() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM claude_dirty").fetchone()[0], 1)
+            self.assertEqual(c.execute("SELECT count(*) FROM seen_tasks").fetchone()[0], 0)
+        for _ in range(5):
+            self.scan()
+        self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+
+    def test_copy_that_continues_after_the_merged_segment_extends_the_task(self):
+        # 第 2 輪審查 C-01：只從被併段落（a2）開始、又比主檔多一則回覆（a4，T0 + 4 小時）的副本：
+        # 不增加任務數，a1 延長到 a4；先讀副本或先讀主檔都一樣
+        copy = self.project / f"{SESSION}.orphaned-x.jsonl"
+        lines = [claude_user(T0 + HOUR, origin="human"), claude_assistant("a2", T0 + HOUR + 20, out=1),
+                 claude_assistant("a3", T0 + 3 * HOUR + 60, out=1), claude_assistant("a4", T0 + 4 * HOUR, out=1)]
+        for copy_first in (True, False):
+            with self.subTest(copy_first=copy_first):
+                for p in (copy, self.claude_file(), self.agent_file()):
+                    p.unlink(missing_ok=True)
+                self.path.unlink(missing_ok=True)
+                self.background_session()
+                main = self.claude_file().read_bytes()
+                if copy_first:
+                    self.claude_file().unlink()
+                    self.write(copy, *lines)
+                    self.scan()
+                    self.claude_file().write_bytes(main)
+                else:
+                    self.scan()
+                    self.write(copy, *lines)
+                self.scan()
+                self.scan()
+                self.assertEqual(self.tasks(), {"a1": 4 * HOUR})
+                self.assertEqual(self.totals("claude")[5:], (1, 4 * HOUR))
+
+    def test_two_prompts_in_the_same_second_are_two_tasks(self):
+        # 第 2 輪審查 C-02：兩則真人訊息與中間的回覆都在同一秒（時間只取到秒）：仍是兩個任務，分輪讀也一樣
+        lines = [claude_user(T0 + 0.1, origin="human"), claude_assistant("b1", T0 + 0.5, out=1),
+                 claude_user(T0 + 0.9, origin="human"), claude_assistant("b2", T0 + 50, out=1)]
+        self.write(self.claude_file(), *lines[:2])
+        self.scan()
+        self.write(self.claude_file(), *lines[2:])
+        self.scan()
+        self.assertEqual(self.tasks(), {"b1": 0, "b2": 50})
+        self.assertEqual(self.tasks(self.fresh((self.claude_file(), "claude"))), {"b1": 0, "b2": 50})
+
+    def test_tasks_recounted_with_subagents_after_upgrade(self):
+        # 第 2 版規則（不看子代理）記下兩個任務；升級後子代理檔也重讀，併成一個，Token 不變
+        self.background_session()
+        real = token_stats._save_span
+
+        def no_agents(conn, totals, file_key, session, agent, start, end):
+            if not agent:
+                real(conn, totals, file_key, session, agent, start, end)
+        with mock.patch.object(token_stats, "_save_span", no_agents):
+            self.scan()
+        self.assertEqual(set(self.tasks()), {"a1", "a2"})
+        tokens = self.totals("claude")[:5]
+        with self.db() as c:
+            c.execute("UPDATE meta SET value = '2' WHERE key = 'task_rules'")
+            c.commit()
+        for _ in range(20):
+            self.scan()
+            with self.db() as c:
+                if c.execute("SELECT value FROM meta WHERE key = 'task_rules'").fetchone()[0] == token_stats.TASK_RULES:
+                    break
+        self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+        self.assertEqual(self.totals("claude")[:5], tokens)
+        self.assertEqual(self.totals("claude")[5:], (1, 3 * HOUR + 60))
+
     def test_subagent_file_counts_tokens_only(self):
         self.write(self.project / SESSION / "subagents" / "agent-1.jsonl",
                    claude_user(T0, sidechain=True), claude_assistant("s1", T0 + 99, inp=4, out=4, sidechain=True))
