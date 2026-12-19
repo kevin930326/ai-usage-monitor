@@ -646,7 +646,9 @@ def _assemble_tasks(conn: sqlite3.Connection, totals: Totals, file_key: str, ses
     if not segments:
         return
     agents = conn.execute("SELECT start, end FROM claude_spans WHERE session = ? AND agent = 1", (session,)).fetchall()
-    running, running_starts = _blocks(agents, 0)
+    # 只合併真的重疊的時段（相接的不算：沒有一個子代理跨過交接那一秒；第 3 輪 C-01），
+    # 所以「落在某個區塊中間」等於「有子代理的開始早於它、結束晚於它」
+    running, running_starts = _blocks(agents, -1)
     activity: dict[tuple[str, ...], tuple[list[list[int]], list[int]]] = {}
 
     def blocks(*keys: str) -> tuple[list[list[int]], list[int]]:

@@ -841,6 +841,19 @@ class ClaudeTest(TokenStatsTestCase):
         self.assertEqual(self.totals("claude")[5:], (1, 3 * HOUR + 60))
         self.assertEqual(self.records()["longest_task_seconds:claude"][0], 3 * HOUR + 60)
 
+    def test_subagents_handing_over_at_the_prompt_do_not_merge(self):
+        # 第 3 輪審查 C-01：一個子代理剛好在訊息那一秒停、另一個剛好在那一秒開始：沒有一個子代理跨過訊息，
+        # 照常開始新任務（兩段時段相接不算「之前就在跑、之後還在跑」）
+        self.background_session(agent_to=T0 + 120)
+        self.write(self.agent_file(), claude_user(T0 + 110, sidechain=True),
+                   claude_assistant("s0", T0 + 120, out=1, sidechain=True),
+                   claude_assistant("s1", T0 + HOUR, out=1, sidechain=True))
+        self.write(self.agent_file("2"), claude_user(T0 + HOUR - 5, sidechain=True),
+                   claude_assistant("t0", T0 + HOUR, out=1, sidechain=True),
+                   claude_assistant("t1", T0 + 2 * HOUR, out=1, sidechain=True))
+        self.scan()
+        self.assertEqual(set(self.tasks()), {"a1", "a2"})
+
     def test_prompt_after_subagents_finished_starts_a_new_task(self):
         # 子代理在訊息之前就停了（最後一次回覆 T0 + 30 分鐘 + 120 秒）：照常開始新任務；
         # a2 → a3 之間 2 小時完全沒有動靜，照舊扣掉
