@@ -871,6 +871,33 @@ class ClaudeTest(TokenStatsTestCase):
             self.assertEqual(self.table(table), self.table(table, fresh), table)
         self.assertEqual(self.records()["longest_task_seconds:claude"], self.records(fresh)["longest_task_seconds:claude"])
 
+    def test_copy_with_only_the_merged_segment_is_not_counted_again(self):
+        # 審查 C-01：只含被併掉那段（a2 開始）的副本，不論先讀副本或先讀主檔，都不再算成獨立的任務
+        self.background_session()
+        copy = self.project / f"{SESSION}.orphaned-x.jsonl"
+        for copy_first in (True, False):
+            with self.subTest(copy_first=copy_first):
+                for p in (copy, self.claude_file(), self.agent_file()):
+                    p.unlink(missing_ok=True)
+                self.path.unlink(missing_ok=True)
+                self.background_session()
+                lines = [claude_user(T0 + HOUR, origin="human"), claude_assistant("a2", T0 + HOUR + 20, out=1),
+                         claude_assistant("a3", T0 + 3 * HOUR + 60, out=1)]
+                main = self.claude_file().read_bytes()
+                if copy_first:
+                    self.claude_file().unlink()
+                    self.write(copy, *lines)
+                    self.scan()
+                    self.claude_file().write_bytes(main)
+                    self.scan()
+                else:
+                    self.scan()
+                    self.write(copy, *lines)
+                    self.scan()
+                self.scan()
+                self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+                self.assertEqual(self.totals("claude")[5:], (1, 3 * HOUR + 60))
+
     def test_tasks_recounted_with_subagents_after_upgrade(self):
         # 第 2 版規則（不看子代理）記下兩個任務；升級後子代理檔也重讀，併成一個，Token 不變
         self.background_session()

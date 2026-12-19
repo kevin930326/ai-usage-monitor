@@ -610,6 +610,8 @@ def _assemble_tasks(conn: sqlite3.Connection, totals: Totals, file_key: str, ses
         "SELECT id FROM claude_merged WHERE id IN (SELECT task FROM claude_segments WHERE file_key = ?)", (file_key,))}
     groups: list[list] = []
     for prompt, task, model, last, day in segments:
+        if not groups and task in merged:
+            continue  # 副本從已併掉的段落開始：它的時間已算在原本的任務裡，不再算成獨立的任務（審查 C-01）
         if groups and (task in merged or any(s < prompt < e for s, e in agents)):
             groups[-1][3] = max(groups[-1][3], last)
             groups[-1][4].append((task, day))
