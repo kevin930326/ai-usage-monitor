@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import functools
 import importlib
 import io
@@ -559,12 +560,16 @@ def _claude_done(conn: sqlite3.Connection, totals: Totals, st: FileState, f: Log
     conn.execute("INSERT OR IGNORE INTO claude_dirty (session) VALUES (?)", (session,))
 
 
-def _assemble_sessions(conn: sqlite3.Connection, now: int, cutoffs: tuple[str, str]) -> int:
+def _assemble_sessions(conn: sqlite3.Connection, now: int, cutoffs: tuple[str, str], budget: Budget) -> tuple[int, int]:
     """重新組合有變動的工作階段的任務，每個工作階段一個交易（和讀檔一樣以資料庫目前的略過界與重算狀態為準）。
-    回傳失敗的工作階段數：交易回復、標記留著，下一輪再組合。"""
+    和讀檔共用時間預算（審查 C-03）：用完時剩下的留著標記，下一輪再組合。回傳（失敗、還沒組合）的工作階段數；
+    失敗的交易回復、標記留著，下一輪再試。"""
     device_id = history.meta(conn, "device_id") or ""
     failed = 0
-    for index, (session,) in enumerate(conn.execute("SELECT session FROM claude_dirty").fetchall(), 1):
+    sessions = conn.execute("SELECT session FROM claude_dirty").fetchall()
+    for index, (session,) in enumerate(sessions, 1):
+        if time.monotonic() >= budget.deadline:
+            return failed, len(sessions) - index + 1
         try:
             with history._transaction(conn):
                 if conn.execute("DELETE FROM claude_dirty WHERE session = ?", (session,)).rowcount == 0:
@@ -583,18 +588,39 @@ def _assemble_sessions(conn: sqlite3.Connection, now: int, cutoffs: tuple[str, s
         except Exception as e:
             failed += 1  # 和讀檔一樣不記錄工作階段 ID 或例外訊息
             log(f"Token 統計略過第 {index} 個工作階段的任務（{type(e).__name__}）")
-    return failed
+    return failed, 0
 
 
-def _idle(start: int, end: int, spans: list[tuple[int, int]]) -> int:
-    """[start, end] 之間超過 TASK_IDLE_SECONDS 完全沒有活動（主對話與子代理都沒有回覆）的空檔總長。"""
-    idle, cursor = 0, start
+def _blocks(spans, gap: int) -> tuple[list[list[int]], list[int]]:
+    """把時段合併成依時間排序、互不重疊的區塊（相距不超過 `gap` 的也併在一起），回傳區塊與各區塊的開始時間
+    （給 bisect 用：每個任務只看落在它範圍內的區塊，不必每次重新排序、比對全部時段；審查 C-03）。"""
+    blocks: list[list[int]] = []
     for s, e in sorted(spans):
-        if e < cursor or s > end:
-            continue
-        if s - cursor > TASK_IDLE_SECONDS:
-            idle += s - cursor
-        cursor = max(cursor, min(e, end))
+        if blocks and s - blocks[-1][1] <= gap:
+            blocks[-1][1] = max(blocks[-1][1], e)
+        else:
+            blocks.append([s, e])
+    return blocks, [b[0] for b in blocks]
+
+
+def _inside(blocks: list[list[int]], starts: list[int], ts: int) -> bool:
+    """`ts` 落在某個區塊中間（開始早於它、結束晚於它）"""
+    i = bisect.bisect_left(starts, ts) - 1
+    return i >= 0 and blocks[i][1] > ts
+
+
+def _idle(start: int, end: int, blocks: list[list[int]], starts: list[int]) -> int:
+    """[start, end] 之間超過 TASK_IDLE_SECONDS 完全沒有活動（主對話與子代理都沒有回覆）的空檔總長。
+    `blocks` 是 `_blocks(…, TASK_IDLE_SECONDS)`：區塊之間的空檔都超過 TASK_IDLE_SECONDS。"""
+    idle, cursor = 0, start
+    i = max(0, bisect.bisect_right(starts, start) - 1)
+    while i < len(blocks) and blocks[i][0] <= end:
+        s, e = blocks[i]
+        if e >= cursor:
+            if s - cursor > TASK_IDLE_SECONDS:
+                idle += s - cursor
+            cursor = max(cursor, min(e, end))
+        i += 1
     if end - cursor > TASK_IDLE_SECONDS:
         idle += end - cursor
     return idle
@@ -611,14 +637,17 @@ def _assemble_tasks(conn: sqlite3.Connection, totals: Totals, file_key: str, ses
     if not segments:
         return
     agents = conn.execute("SELECT start, end FROM claude_spans WHERE session = ? AND agent = 1", (session,)).fetchall()
-    spans = agents + conn.execute("SELECT start, end FROM claude_spans WHERE file_key = ?", (file_key,)).fetchall()
+    running, running_starts = _blocks(agents, 0)
+    activity, activity_starts = _blocks(
+        agents + conn.execute("SELECT start, end FROM claude_spans WHERE file_key = ?", (file_key,)).fetchall(),
+        TASK_IDLE_SECONDS)
     merged = {r[0] for r in conn.execute(
         "SELECT id FROM claude_merged WHERE id IN (SELECT task FROM claude_segments WHERE file_key = ?)", (file_key,))}
     groups: list[list] = []
     for prompt, task, model, last, day in segments:
         if not groups and task in merged:
             continue  # 副本從已併掉的段落開始：它的時間已算在原本的任務裡，不再算成獨立的任務（審查 C-01）
-        if groups and (task in merged or any(s < prompt < e for s, e in agents)):
+        if groups and (task in merged or _inside(running, running_starts, prompt)):
             groups[-1][3] = max(groups[-1][3], last)
             groups[-1][4].append((task, day))
         else:
@@ -627,7 +656,8 @@ def _assemble_tasks(conn: sqlite3.Connection, totals: Totals, file_key: str, ses
         for follower, day in followers:
             if follower not in merged:
                 _merge_task(conn, totals, follower, day)
-        _count_task(conn, totals, "claude", task, prompt, model, last - prompt - _idle(prompt, last, spans))
+        _count_task(conn, totals, "claude", task, prompt, model,
+                    last - prompt - _idle(prompt, last, activity, activity_starts))
 
 
 def _merge_task(conn: sqlite3.Connection, totals: Totals, task_id: str, day: str) -> None:
@@ -1439,11 +1469,11 @@ def scan(conn: sqlite3.Connection, files: list[LogFile], now: int | None = None,
             result.counters.failed_files += 1
             unread += _recounted(f)
             log(f"Token 統計略過第 {index} 個紀錄檔（{type(e).__name__}）")
-    unassembled = _assemble_sessions(conn, now, cutoffs)
-    result.counters.failed_files += unassembled
-    unread += unassembled  # 重算中有工作階段組合失敗時也先不換上
+    failed_sessions, waiting_sessions = _assemble_sessions(conn, now, cutoffs, budget)
+    result.counters.failed_files += failed_sessions
+    unread += failed_sessions  # 重算中有工作階段組合失敗時也先不換上
     total_bytes = sum(f.size for f in files)
-    result.done = not budget.exhausted()
+    result.done = not budget.exhausted() and not waiting_sessions
     result.progress = 100 if result.done or total_bytes == 0 else min(99, done_bytes * 100 // total_bytes)
     with history._transaction(conn):
         if stale:

@@ -915,6 +915,56 @@ class ClaudeTest(TokenStatsTestCase):
         self.assertEqual(set(self.tasks()), {"a1", "a2"})
         self.assertEqual(self.totals("claude")[3], 3 + 6)  # 主對話 3 則、子代理 6 則回覆的 output
 
+    def test_assembly_is_fast_with_many_segments_and_subagents(self):
+        # 審查 C-03：一個工作階段 2 萬則訊息、1 萬段子代理時段，組合一次不到 1 秒（逐段比對全部時段要 8 秒左右）
+        self.scan()
+        with self.db() as c:
+            c.executemany("INSERT INTO claude_segments (file_key, session, prompt, task, model, last, day)"
+                          " VALUES ('claude:x', ?, ?, ?, 'm', ?, '2026-09-21')",
+                          ((SESSION, T0 + i * 600, f"t{i}", T0 + i * 600 + 300) for i in range(20000)))
+            c.executemany("INSERT INTO claude_spans (file_key, session, agent, start, end, day)"
+                          " VALUES (?, ?, 1, ?, ?, '2026-09-21')",
+                          ((f"claude:agent-{i}", SESSION, T0 + i * 1200 + 400, T0 + i * 1200 + 700) for i in range(10000)))
+            c.commit()
+        conn = sqlite3.connect(self.path)
+        try:
+            totals = token_stats.Totals("d", T0 + DAY)
+            started = time.monotonic()
+            token_stats._assemble_tasks(conn, totals, "claude:x", SESSION)
+            elapsed = time.monotonic() - started
+            merged = conn.execute("SELECT count(*) FROM claude_merged").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertLess(elapsed, 1.0)
+        # 每則奇數號訊息都落在子代理時段中間：併成 1 萬個任務
+        self.assertEqual(merged, 10000)
+        self.assertEqual(sum(b[5] for b in totals.buckets.values()), 10000)
+
+    def test_assembly_waits_when_the_time_budget_is_used_up(self):
+        # 審查 C-03：時間預算用完時不組合，工作階段留著標記、下一輪再組合；結果與一次完成相同
+        self.background_session()
+        self.scan(budget=token_stats.Budget(deadline=0))
+        with self.db() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM claude_dirty").fetchone()[0], 0)
+        self.agent_file().unlink()
+        self.claude_file().unlink()
+        self.path.unlink()
+        self.background_session()
+        real = token_stats._read_lines
+
+        def read_then_run_out(conn, f, fh, st, totals, budget, counters):
+            at_end = real(conn, f, fh, st, totals, budget, counters)
+            budget.deadline = 0  # 讀完這個檔案後時間就用完了
+            return at_end
+        with mock.patch.object(token_stats, "_read_lines", read_then_run_out):
+            self.scan()
+        with self.db() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM claude_dirty").fetchone()[0], 1)
+            self.assertEqual(c.execute("SELECT count(*) FROM seen_tasks").fetchone()[0], 0)
+        for _ in range(5):
+            self.scan()
+        self.assertEqual(self.tasks(), {"a1": 3 * HOUR + 60})
+
     def test_tasks_recounted_with_subagents_after_upgrade(self):
         # 第 2 版規則（不看子代理）記下兩個任務；升級後子代理檔也重讀，併成一個，Token 不變
         self.background_session()
