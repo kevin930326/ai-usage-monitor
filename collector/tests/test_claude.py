@@ -46,6 +46,38 @@ class ClaudeParseTest(unittest.TestCase):
         usage = claude.parse(claude.usage_text(fixture("usage-max.txt")), None, RECORDED_AT)
         self.assertEqual(window_dicts(usage), self.MAX_WINDOWS)
 
+    def test_progress_segment(self):
+        # Claude Code 2.1.358 起，百分比與重置時間之間多了「這個週期過了多久」；各模型的每週額度沒有這一段
+        now = datetime(2026, 12, 26, 14, 48, tzinfo=timezone.utc)  # 錄下時（22:48 台北）
+        usage = claude.parse(claude.usage_text(fixture("usage-progress.json")), "Max", now)
+        self.assertEqual(window_dicts(usage), [
+            ("five_hour", "5 小時", 11.0, "2026-12-26T16:10:00Z", False),
+            ("weekly", "每週", 35.0, "2026-12-29T23:00:00Z", False),
+            ("weekly_fable", "每週 Fable", 21.0, "2026-12-29T23:00:00Z", True),
+        ])
+
+    def test_progress_segment_variants(self):
+        # 剛開始、整點與沒有重置時間的寫法；進度只用來確認格式，不影響使用率
+        for line in ("Current session: 7% used · 38m of 5h", "Current session: 7% used · 2h of 5h",
+                     "Current session: 7% used · 0m of 5h", "Current session: 7% used · <1m of 5h",
+                     "Current week (all models): 7% used · day 1 of 7",
+                     "Current week (all models): 7% used · day 7 of 7"):
+            with self.subTest(line):
+                windows = claude.parse(line, None, RECORDED_AT).windows
+                self.assertEqual([(w.used_pct, w.resets_at) for w in windows], [(7.0, None)])
+
+    def test_unknown_segment_is_a_format_change(self):
+        # 週期長度和額度對不上（「5 小時」「每週」的名稱會是錯的）、或多了別的內容：不猜
+        for line in ("Current session: 7% used · 1h 2m of 4h",
+                     "Current session: 7% used · day 4 of 7",
+                     "Current week (all models): 7% used · 1h 2m of 5h",
+                     "Current week (all models): 7% used · day 4 of 30",
+                     "Current session: 7% used · estimated · resets Oct 22 at 1am (Asia/Taipei)",
+                     "Current session: 7% used · 1h of 5h · 2h of 5h",
+                     "Current session: 7% used · 1h of 5h, resets soon"):
+            with self.subTest(line), self.assertRaisesRegex(ProviderError, "格式已改變"):
+                claude.parse(line, None, RECORDED_AT)
+
     def test_partial_limits(self):
         usage = claude.parse(fixture("partial.txt"), None, RECORDED_AT)
         self.assertEqual(window_dicts(usage), [("weekly", "每週", 3.0, "2026-10-27T23:00:00Z", False)])
