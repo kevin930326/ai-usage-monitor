@@ -65,6 +65,16 @@ Current week (Fable): 0% used · resets Oct 28 at 7am (Asia/Taipei)
 - 用到超額時第一行改為 `You are currently using your overages …`，額度行格式不變。
 - 查不到額度（例如端點暫時失敗）時只有第一行，沒有任何 `Current …` 行。
 
+**2.1.358 起的變更**（2026-12-26 實際輸出）：5 小時與每週（all models）的額度行在百分比與重置時間之間多了「這個週期過了多久」，各模型的每週額度沒有：
+
+```
+Current session: 11% used · 3h 38m of 5h · resets Dec 27 at 12:10am (Asia/Taipei)
+Current week (all models): 35% used · day 4 of 7 · resets Dec 30 at 7am (Asia/Taipei)
+Current week (Fable): 21% used · resets Dec 30 at 7am (Asia/Taipei)
+```
+
+收集器不使用這一段（重置時間已經足夠），只確認週期長度和額度對得上：5 小時額度是 `… of 5h`、每週額度是 `day N of 7`。長度不同或多了其他內容時仍視為格式改變。這一版的執行檔看不到格式化程式，不足一小時、整點等寫法是推測的，認不得時會回報格式改變。沒有這一段的舊版輸出照常解析。
+
 精確度與現行做法的差異：使用率只到整數（無條件捨去）、重置時間只到分鐘（秒數捨去）。本次實測 API 回傳的使用率都是整數、重置時間都在整點，換算結果與 API 相同。
 
 ### 實測：耗時與不消耗額度
