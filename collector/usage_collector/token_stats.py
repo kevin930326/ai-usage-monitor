@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import functools
 import importlib
 import io
@@ -38,7 +39,8 @@ CHUNK_SECONDS = 15.0
 # （使用者 2026-11-26 決定，取代原本「超過 6 小時以 6 小時計」的上限）
 TASK_IDLE_SECONDS = 3600
 # 任務規則的版本：與資料庫的 meta.task_rules 不同時，Claude 的任務以新規則重算一次（`_start_recount`、`_finish_recount`）
-TASK_RULES = "2"
+# 3：子代理的活動也算動靜；子代理還在跑時送出的真人訊息不開始新任務（使用者 2026-12-20 決定）
+TASK_RULES = "3"
 # 重算中有 Claude 主紀錄檔打不開、被換掉或處理失敗時先不換上、下一輪再試；從第一次等起最多等這麼久，
 # 之後照樣換上（那個檔案的舊任務和已刪除的紀錄檔一樣原樣保留），權限被改掉的檔案不會讓重算永遠停著（第 3 輪 C-01）
 TASK_RECOUNT_WAIT_SECONDS = 3600
@@ -50,6 +52,25 @@ SEEN_DAYS = 90
 SEEN_PRUNE_ROWS = 20_000
 SEEN_STEP_DAYS = 2  # 略過界每個本機日期最多前進的天數
 SEEN_TABLES = ("seen_ids", "seen_tasks", "file_tokens")
+# Claude 任務的組合材料（ADR-0009「任務時間」），和去重表一樣只留時間窗內的列、只有時間與 ID：
+# - claude_spans：每個紀錄檔（主對話、子代理檔，主檔裡的 sidechain 行另記一份）有回覆的時段，
+#   相鄰兩筆回覆不超過 TASK_IDLE_SECONDS 就算同一段；agent = 1 是子代理
+# - claude_segments：主紀錄檔裡每則真人訊息開始的一段：第一則回覆的 ID（任務 ID，段落以它識別）、訊息時間、模型、最後一筆回覆
+# - claude_merged：併進前一個任務的段落（它的第一則回覆 ID）與併進的任務：同一段在別的副本裡也不再算成獨立的任務，
+#   副本從這段開始、又寫得比原檔久時，新增的回覆延長併進的那個任務
+TASK_TABLES = ("claude_spans", "claude_segments", "claude_merged")  # claude_dirty 不分日期、組合完就刪
+_TASK_DDL = (
+    "CREATE TABLE IF NOT EXISTS claude_spans (file_key TEXT NOT NULL, session TEXT NOT NULL, agent INTEGER NOT NULL,"
+    " start INTEGER NOT NULL, end INTEGER NOT NULL, day TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS claude_spans_file ON claude_spans (file_key, start)",
+    "CREATE INDEX IF NOT EXISTS claude_spans_session ON claude_spans (session, agent)",
+    "CREATE TABLE IF NOT EXISTS claude_segments (file_key TEXT NOT NULL, session TEXT NOT NULL, prompt INTEGER NOT NULL,"
+    " task TEXT NOT NULL, model TEXT NOT NULL, last INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (file_key, task))",
+    "CREATE INDEX IF NOT EXISTS claude_segments_session ON claude_segments (session)",
+    "CREATE INDEX IF NOT EXISTS claude_segments_task ON claude_segments (task)",
+    "CREATE TABLE IF NOT EXISTS claude_merged (id TEXT PRIMARY KEY, target TEXT NOT NULL, day TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS claude_dirty (session TEXT PRIMARY KEY)",
+)
 
 PROVIDERS = ("claude", "codex", "gemini")
 # 向量順序：input、cache_write、cache_read、output、reasoning（與資料表欄位相同）
@@ -315,6 +336,7 @@ class Totals:
     longest: dict = field(default_factory=dict)  # provider → (seconds, day)
     seen_cutoff: str | None = None  # 略過界 D；None 時不略過（首次掃描）
     recount_from: str | None = None  # Claude 任務重算中（meta.task_recount_from）：新任務先記在 task_recount
+    task_keys: set = field(default_factory=set)  # 併掉了任務的（日期、小時、模型）：寫入後重算那裡的最長任務
 
     def too_old(self, ts: int) -> bool:
         """這個時間點的本機日期早於略過界：不計算也不記錄（它的去重列可能已經刪了，算了會重複）。"""
@@ -465,6 +487,262 @@ def _count_task(conn: sqlite3.Connection, totals: Totals, provider: str, task_id
         totals.add(provider, row[0], row[1], row[2], seconds=seconds - row[3], longest=seconds)
 
 
+# MARK: - Claude 任務的組合（ADR-0009「任務時間」）
+
+
+def _is_agent(f: LogFile) -> bool:
+    return f.key.startswith("claude:agent-")
+
+
+_SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _session(f: LogFile) -> str | None:
+    """紀錄檔所屬的工作階段：主紀錄檔是檔名的 UUID（副本的 .orphaned-…、#inode 不算），
+    子代理檔是它所在的 <工作階段>/subagents/ 的上一層資料夾名稱。不是 UUID 時為 None：那個名稱可能是專案或
+    帳號名稱，不存進資料庫，那個子代理檔也不拿來組合任務（Token 照算；審查 C-02）"""
+    name = Path(f.path).parent.parent.name if _is_agent(f) else f.key.removeprefix("claude:")[:36]
+    return name if _SESSION_ID.match(name) else None
+
+
+def _extend_span(st: FileState, name: str, ts: int) -> None:
+    """把一筆回覆併進記在 state 的目前時段；離它超過 TASK_IDLE_SECONDS 時另開一段（原本那段先放進 `spans`，
+    讀完時一起寫入）。時段寫入時會和資料庫裡相鄰的時段合併，所以順序錯亂的行也一樣。"""
+    cur = st.state.get(name)
+    if isinstance(cur, list) and len(cur) == 2 and cur[0] - TASK_IDLE_SECONDS <= ts <= cur[1] + TASK_IDLE_SECONDS:
+        st.state[name] = [min(cur[0], ts), max(cur[1], ts)]
+        return
+    if isinstance(cur, list) and len(cur) == 2:
+        st.state.setdefault("spans", []).append([name, *cur])
+    st.state[name] = [ts, ts]
+
+
+def _save_span(conn: sqlite3.Connection, totals: Totals, file_key: str, session: str, agent: bool,
+               start: int, end: int) -> None:
+    """寫入一個時段，和同一個檔案裡相距不超過 TASK_IDLE_SECONDS 的時段合併成一段（重讀同一段也不會重複）。"""
+    if totals.too_old(end):
+        return
+    while True:
+        rows = conn.execute("SELECT rowid, start, end FROM claude_spans WHERE file_key = ? AND start <= ? AND end >= ?",
+                            (file_key, end + TASK_IDLE_SECONDS, start - TASK_IDLE_SECONDS)).fetchall()
+        if not rows:
+            break
+        start, end = min(start, *(r[1] for r in rows)), max(end, *(r[2] for r in rows))
+        conn.executemany("DELETE FROM claude_spans WHERE rowid = ?", ((r[0],) for r in rows))
+    conn.execute("INSERT INTO claude_spans (file_key, session, agent, start, end, day) VALUES (?, ?, ?, ?, ?, ?)",
+                 (file_key, session, int(agent), start, end, _day_hour(start)[0]))
+
+
+def _save_segment(conn: sqlite3.Connection, totals: Totals, st: FileState, session: str | None, f: LogFile) -> None:
+    """把 state 裡目前的段落（有回覆了才有）寫入 claude_segments；同一段再寫只更新最後一筆回覆。"""
+    prompt, task, model, last = (st.state.get(k) for k in ("prompt", "task", "model", "last"))
+    if not (type(prompt) is int and isinstance(task, str) and isinstance(model, str) and type(last) is int) \
+            or session is None or totals.too_old(prompt):
+        return
+    conn.execute("INSERT INTO claude_segments (file_key, session, prompt, task, model, last, day)"
+                 " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (file_key, task) DO UPDATE SET last = max(last, excluded.last)",
+                 (f.key, session, prompt, task, model, last, _day_hour(prompt)[0]))
+
+
+def _claude_done(conn: sqlite3.Connection, totals: Totals, st: FileState, f: LogFile) -> None:
+    """一個 Claude 紀錄檔這次讀完了（或預算用完）：寫入段落與活動時段，並把它的工作階段標記成要重新組合
+    （這次掃描最後、每個工作階段一次：`_assemble_sessions`）。子代理檔變了也要：它的活動可能讓主對話裡的訊息
+    改成「插話」、讓空檔不再算空檔。標記存在資料庫裡，中途中斷時下一輪照樣組合。"""
+    session, agent = _session(f), _is_agent(f)
+    if session is None:
+        st.state.pop("spans", None)
+        return
+    _save_segment(conn, totals, st, session, f)
+    for item in [*st.state.pop("spans", []), *(
+            [n, *st.state[n]] for n in ("span", "side") if isinstance(st.state.get(n), list))]:
+        if isinstance(item, list) and len(item) == 3 and type(item[1]) is int and type(item[2]) is int:
+            name, start, end = item
+            _save_span(conn, totals, f.key + ("#side" if name == "side" else ""), session,
+                       agent or name == "side", start, end)
+    conn.execute("INSERT OR IGNORE INTO claude_dirty (session) VALUES (?)", (session,))
+
+
+def _assemble_sessions(conn: sqlite3.Connection, now: int, cutoffs: tuple[str, str], budget: Budget) -> tuple[int, int]:
+    """重新組合有變動的工作階段的任務，每個工作階段一個交易（和讀檔一樣以資料庫目前的略過界與重算狀態為準）。
+    和讀檔共用時間預算（審查 C-03）：用完時剩下的留著標記，下一輪再組合。回傳（失敗、還沒組合）的工作階段數；
+    失敗的交易回復、標記留著，下一輪再試。"""
+    device_id = history.meta(conn, "device_id") or ""
+    failed = 0
+    sessions = conn.execute("SELECT session FROM claude_dirty").fetchall()
+    for index, (session,) in enumerate(sessions, 1):
+        if time.monotonic() >= budget.deadline:
+            return failed, len(sessions) - index + 1
+        try:
+            with history._transaction(conn):
+                if conn.execute("DELETE FROM claude_dirty WHERE session = ?", (session,)).rowcount == 0:
+                    continue  # 另一個收集器剛組合過
+                totals = Totals(device_id, now)
+                totals.seen_cutoff = history.meta(conn, "seen_cutoff_day")
+                totals.recount_from = history.meta(conn, "task_recount_from")
+                keys = [r[0] for r in conn.execute("SELECT DISTINCT file_key FROM claude_segments WHERE session = ?",
+                                                    (session,)).fetchall()]
+                # 一個檔案新併掉的段落會影響同一個工作階段的其他檔案（副本）：組合到沒有新的合併為止
+                for _ in range(len(keys) + 1):
+                    before = conn.execute("SELECT count(*) FROM claude_merged").fetchone()[0]
+                    for key in keys:
+                        _assemble_tasks(conn, totals, key, session)
+                    if len(keys) == 1 or conn.execute("SELECT count(*) FROM claude_merged").fetchone()[0] == before:
+                        break
+                totals.flush(conn, None, cutoffs)
+                if totals.task_keys:
+                    _refresh_longest(conn, totals)
+        except sqlite3.DatabaseError:
+            raise
+        except Exception as e:
+            failed += 1  # 和讀檔一樣不記錄工作階段 ID 或例外訊息
+            log(f"Token 統計略過第 {index} 個工作階段的任務（{type(e).__name__}）")
+    return failed, 0
+
+
+def _blocks(spans, gap: int) -> tuple[list[list[int]], list[int]]:
+    """把時段合併成依時間排序、互不重疊的區塊（相距不超過 `gap` 的也併在一起），回傳區塊與各區塊的開始時間
+    （給 bisect 用：每個任務只看落在它範圍內的區塊，不必每次重新排序、比對全部時段；審查 C-03）。"""
+    blocks: list[list[int]] = []
+    for s, e in sorted(spans):
+        if blocks and s - blocks[-1][1] <= gap:
+            blocks[-1][1] = max(blocks[-1][1], e)
+        else:
+            blocks.append([s, e])
+    return blocks, [b[0] for b in blocks]
+
+
+def _inside(blocks: list[list[int]], starts: list[int], ts: int) -> bool:
+    """`ts` 落在某個區塊中間（開始早於它、結束晚於它）"""
+    i = bisect.bisect_left(starts, ts) - 1
+    return i >= 0 and blocks[i][1] > ts
+
+
+def _idle(start: int, end: int, blocks: list[list[int]], starts: list[int]) -> int:
+    """[start, end] 之間超過 TASK_IDLE_SECONDS 完全沒有活動（主對話與子代理都沒有回覆）的空檔總長。
+    `blocks` 是 `_blocks(…, TASK_IDLE_SECONDS)`：區塊之間的空檔都超過 TASK_IDLE_SECONDS。"""
+    idle, cursor = 0, start
+    i = max(0, bisect.bisect_right(starts, start) - 1)
+    while i < len(blocks) and blocks[i][0] <= end:
+        s, e = blocks[i]
+        if e >= cursor:
+            if s - cursor > TASK_IDLE_SECONDS:
+                idle += s - cursor
+            cursor = max(cursor, min(e, end))
+        i += 1
+    if end - cursor > TASK_IDLE_SECONDS:
+        idle += end - cursor
+    return idle
+
+
+def _assemble_tasks(conn: sqlite3.Connection, totals: Totals, file_key: str, session: str) -> None:
+    """由主紀錄檔的段落與這個工作階段的活動時段組合出任務，計入 seen_tasks（只會變長）。
+    - 一則真人訊息送出時，有子代理在它之前就在跑、之後還在跑（某個子代理時段的開始早於它、結束晚於它），
+      這則訊息是「插話」：它的段落併進前一個任務，原本算成獨立任務的那筆扣掉（claude_merged 記下，副本也不再算）
+    - 任務時間 = 最後一筆回覆 − 第一則訊息 − 其間主對話與子代理都沒有活動、超過 TASK_IDLE_SECONDS 的空檔
+    子代理的活動只會增加，所以任務只會合併、變長，不會再拆開或變短，和讀取順序無關。"""
+    # 段落以第一則回覆的 ID 識別（時間只到秒，同一秒的兩則訊息也是兩段；第 2 輪 C-02），同一秒的依寫入順序
+    segments = conn.execute("SELECT prompt, task, model, last, day FROM claude_segments WHERE file_key = ?"
+                            " ORDER BY prompt, rowid", (file_key,)).fetchall()
+    if not segments:
+        return
+    agents = conn.execute("SELECT start, end FROM claude_spans WHERE session = ? AND agent = 1", (session,)).fetchall()
+    # 只合併真的重疊的時段（相接的不算：沒有一個子代理跨過交接那一秒；第 3 輪 C-01），
+    # 所以「落在某個區塊中間」等於「有子代理的開始早於它、結束晚於它」
+    running, running_starts = _blocks(agents, -1)
+    activity: dict[tuple[str, ...], tuple[list[list[int]], list[int]]] = {}
+
+    def blocks(*keys: str) -> tuple[list[list[int]], list[int]]:
+        """主對話與子代理的活動區塊；副本延長別的檔案裡的任務時，加上那個檔案的時段"""
+        if keys not in activity:
+            own = [r for k in keys for r in conn.execute(
+                "SELECT start, end FROM claude_spans WHERE file_key = ?", (k,)).fetchall()]
+            activity[keys] = _blocks(agents + own, TASK_IDLE_SECONDS)
+        return activity[keys]
+
+    merged = dict(conn.execute("SELECT id, target FROM claude_merged WHERE id IN"
+                               " (SELECT task FROM claude_segments WHERE file_key = ?)", (file_key,)).fetchall())
+    groups: list[list] = []
+    for prompt, task, model, last, day in segments:
+        if not groups and task in merged:
+            # 副本從已併掉的段落開始（第 1 輪 C-01、第 2 輪 C-01）：不算成獨立的任務；它比原檔多出來的回覆
+            # 延長併進的那個任務（以那個任務開頭的段落與檔案計算）。找不到時略過（它的時間已算在原本的任務裡）
+            head = _merge_target(conn, merged[task])
+            if head is not None:
+                head_prompt, head_task, head_model, head_file = head
+                groups.append([head_prompt, head_task, head_model, last, [], head_file])
+            continue
+        if groups and (task in merged or _inside(running, running_starts, prompt)):
+            groups[-1][3] = max(groups[-1][3], last)
+            groups[-1][4].append((task, day))
+        else:
+            groups.append([prompt, task, model, last, [], file_key])  # 開頭、任務 ID、模型、最後回覆、併進來的段落、開頭所在檔案
+    for prompt, task, model, last, followers, head_file in groups:
+        keys = tuple(dict.fromkeys((file_key, head_file)))
+        for follower, day in followers:
+            if follower not in merged:
+                _merge_task(conn, totals, follower, day, task)
+        _count_task(conn, totals, "claude", task, prompt, model, last - prompt - _idle(prompt, last, *blocks(*keys)))
+
+
+def _merge_target(conn: sqlite3.Connection, target: str) -> tuple[int, str, str, str] | None:
+    """併進的任務開頭的段落：（訊息時間、任務 ID、模型、所在檔案）。那個任務後來又併進更早的任務時跟著往前找。"""
+    for _ in range(100):
+        row = conn.execute("SELECT target FROM claude_merged WHERE id = ?", (target,)).fetchone()
+        if row is None:
+            break
+        target = row[0]
+    head = conn.execute("SELECT prompt, task, model, file_key FROM claude_segments WHERE task = ? ORDER BY rowid LIMIT 1",
+                        (target,)).fetchone()
+    return None if head is None else (head[0], head[1], head[2], head[3])
+
+
+def _merge_task(conn: sqlite3.Connection, totals: Totals, task_id: str, day: str, target: str) -> None:
+    """這個段落併進前一個任務 `target`：記在 claude_merged；已算成獨立任務的那筆從 seen_tasks（重算中是暫存表）扣掉。"""
+    conn.execute("INSERT OR IGNORE INTO claude_merged (id, target, day) VALUES (?, ?, ?)", (task_id, target, day))
+    if totals.recount_from is not None:
+        conn.execute("DELETE FROM task_recount WHERE id = ?", (task_id,))
+        return
+    old = conn.execute("SELECT day, hour, model, seconds FROM seen_tasks WHERE provider = 'claude' AND id = ?",
+                       (task_id,)).fetchone()
+    if old is None:
+        return
+    conn.execute("DELETE FROM seen_tasks WHERE provider = 'claude' AND id = ?", (task_id,))
+    totals.add("claude", old[0], old[1], old[2], tasks=-1, seconds=-old[3])
+    totals.task_keys.add((old[0], old[1], old[2]))
+
+
+def _refresh_longest(conn: sqlite3.Connection, totals: Totals) -> None:
+    """扣掉併進別的任務的那筆後，那個日期與小時的最長任務以 seen_tasks 重算（只更新既有的列）。"""
+    for day, hour, model in totals.task_keys:
+        for table, where, args in (("daily_tokens", "", ()), ("hourly_tokens", " AND hour = ?", (hour,))):
+            longest = conn.execute("SELECT COALESCE(MAX(seconds), 0) FROM seen_tasks WHERE provider = 'claude'"
+                                   f" AND day = ?{where} AND model = ?", (day, *args, model)).fetchone()[0]
+            conn.execute(f"UPDATE {table} SET longest_task_seconds = ? WHERE device_id = ? AND day = ?{where}"
+                         " AND provider = 'claude' AND model = ?", (longest, totals.device_id, day, *args, model))
+    totals.task_keys.clear()
+
+
+def _ensure_task_tables(conn: sqlite3.Connection) -> None:
+    """建立 Claude 任務的組合材料表。App 的「清除並重新掃描」（首次掃描未完成、掃描進度與去重表都是空的）
+    不認得這幾張表，在這裡一起清掉，從紀錄重建。平常的一輪（表都在、不用清）不開交易。"""
+    tables = (*TASK_TABLES, "claude_dirty")
+
+    def cleared() -> bool:
+        return history.meta(conn, "first_scan_done") != "1" and not any(
+            conn.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() for t in ("scan_state", "seen_ids", "seen_tasks"))
+
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if names.issuperset(tables) and not (
+            cleared() and any(conn.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() for t in tables)):
+        return
+    with history._transaction(conn):
+        for statement in _TASK_DDL:
+            conn.execute(statement)
+        if cleared():
+            for table in tables:
+                conn.execute(f"DELETE FROM {table}")
+
+
 # MARK: - 逐行處理
 
 
@@ -525,7 +803,7 @@ def format_suspect(c: Counters) -> bool | None:
     return None
 
 
-def _claude_line(conn, totals: Totals, st: FileState, line: bytes, counters: Counters) -> None:
+def _claude_line(conn, totals: Totals, st: FileState, line: bytes, counters: Counters, f: LogFile) -> None:
     if not ((b'"assistant"' in line and b'"usage"' in line) or b'"user"' in line):
         return
     counters.candidate_lines += 1
@@ -560,21 +838,17 @@ def _claude_line(conn, totals: Totals, st: FileState, line: bytes, counters: Cou
             # 舊規則下以這則回覆為開頭的任務（被切開的一段）：這段紀錄已以新規則重讀，換上時以新的結果取代
             conn.execute("INSERT OR IGNORE INTO task_recount_seen (id)"
                          " SELECT id FROM seen_tasks WHERE provider = 'claude' AND id = ?", (msg_id,))
+        # 活動時段：子代理檔與主檔裡的 sidechain 行算子代理（"side"），主對話的回覆另記一份（"span"）
+        agent = _is_agent(f)
+        _extend_span(st, "side" if sidechain and not agent else "span", ts)
         prompt = st.state.get("prompt")
-        if not sidechain and isinstance(prompt, int):
-            # 任務：真人提示 → 下一個真人提示之前最後一筆 assistant 行；以第一則回覆的 ID 當任務 ID
-            # 時間 = 最後一筆回覆 − 提示 − 超過 TASK_IDLE_SECONDS 的空檔（跨次掃描接著用 last、idle）
-            task = st.state.setdefault("task", msg_id)
+        if not sidechain and not agent and isinstance(prompt, int):
+            # 段落：真人訊息 → 下一則真人訊息之前最後一筆 assistant 行；以第一則回覆的 ID 當任務 ID。
+            # 任務由這些段落與活動時段組合而成（讀完這個檔案時的 `_assemble_tasks`）
+            st.state.setdefault("task", msg_id)
             st.state.setdefault("model", model)
-            last, idle = st.state.get("last"), st.state.get("idle")
-            last = last if type(last) is int else prompt
-            idle = idle if type(idle) is int else 0
-            if ts > last:
-                if ts - last > TASK_IDLE_SECONDS:
-                    idle += ts - last
-                last = ts
-            st.state["last"], st.state["idle"] = last, idle
-            _count_task(conn, totals, "claude", task, prompt, st.state["model"], last - prompt - idle)
+            last = st.state.get("last")
+            st.state["last"] = ts if type(last) is not int else max(last, ts)
     elif kind == "user":
         content = message.get("content")
         # 只判斷是否為 tool_result（型別），不讀文字
@@ -584,13 +858,18 @@ def _claude_line(conn, totals: Totals, st: FileState, line: bytes, counters: Cou
         # 對話壓縮後的摘要（時間戳可能是好幾小時前的）與自動送出的訊息（背景工作完成通知、其他工作階段的事件等）
         # 不是真人提示：不切開任務，否則一個長任務被拆成好幾段。來源只看結構欄位 origin.kind（沒有時用 turnOrigin），不讀文字
         compact_summary = obj.get("isCompactSummary") is True
+        agent = _is_agent(f)
         origin = _dict(obj.get("origin")).get("kind")
         if origin is None:
             origin = obj.get("turnOrigin")
         automated = isinstance(origin, str) and origin != "human"
         del obj, message, content
-        if ts is not None and not sidechain and not meta and not tool_result and not compact_summary and not automated:
-            st.state = {"prompt": ts}
+        if ts is not None and not sidechain and not agent and not meta and not tool_result and not compact_summary \
+                and not automated:
+            _save_segment(conn, totals, st, _session(f), f)
+            for key in ("task", "model", "last"):
+                st.state.pop(key, None)
+            st.state["prompt"] = ts
 
 
 def _codex_usage(raw) -> list[int] | None:
@@ -866,6 +1145,8 @@ def _process(conn: sqlite3.Connection, f: LogFile, row, totals: Totals, budget: 
                 st.state["zpos"], st.offset = st.offset, 0
     if at_end:
         st.state.pop("cutoff", None)  # 重算讀完了：之後附加的內容照目前的略過界
+    if f.provider == "claude":
+        _claude_done(conn, totals, st, f)
     totals.flush(conn, f.key if f.provider == "codex" else None, cutoffs)
     conn.execute(
         "INSERT OR REPLACE INTO scan_state (file_key, inode, device, size, mtime, offset, source, last_total, state, last_seen)"
@@ -911,7 +1192,7 @@ def _read_lines(conn: sqlite3.Connection, f: LogFile, fh, st: FileState, totals:
         budget.bytes_left -= len(line)
         counters.bytes_read += len(line)
         if f.provider == "claude":
-            _claude_line(conn, totals, st, line, counters)
+            _claude_line(conn, totals, st, line, counters, f)
         else:
             _codex_line(conn, totals, st, line, counters, f.key)  # 可能丟出 _SwitchToRecord
         del line
@@ -1168,6 +1449,7 @@ def scan(conn: sqlite3.Connection, files: list[LogFile], now: int | None = None,
     cutoffs = (history.local_day(now - days * 86400) if days > 0 else "",
                history.local_day(now - min(days or history.HOURLY_TOKENS_DAYS, history.HOURLY_TOKENS_DAYS) * 86400))
     _seen_cutoff(conn)  # 「清除並重新掃描」後刪掉舊的略過界；每個檔案在自己的交易內再讀目前的值
+    _ensure_task_tables(conn)
     _start_recount(conn)
     conn.row_factory = sqlite3.Row
     rows = {r["file_key"]: r for r in conn.execute("SELECT * FROM scan_state")}
@@ -1223,8 +1505,11 @@ def scan(conn: sqlite3.Connection, files: list[LogFile], now: int | None = None,
             result.counters.failed_files += 1
             unread += _recounted(f)
             log(f"Token 統計略過第 {index} 個紀錄檔（{type(e).__name__}）")
+    failed_sessions, waiting_sessions = _assemble_sessions(conn, now, cutoffs, budget)
+    result.counters.failed_files += failed_sessions
+    unread += failed_sessions  # 重算中有工作階段組合失敗時也先不換上
     total_bytes = sum(f.size for f in files)
-    result.done = not budget.exhausted()
+    result.done = not budget.exhausted() and not waiting_sessions
     result.progress = 100 if result.done or total_bytes == 0 else min(99, done_bytes * 100 // total_bytes)
     with history._transaction(conn):
         if stale:
@@ -1264,8 +1549,8 @@ def scan(conn: sqlite3.Connection, files: list[LogFile], now: int | None = None,
 
 
 def _start_recount(conn: sqlite3.Connection) -> None:
-    """任務規則改變（`TASK_RULES`）後，開始以新規則重算 Claude 的任務：Claude 的主紀錄檔從頭重讀（Token 以
-    seen_ids 去重不變，子代理檔不含任務、不重讀），新規則算出的任務記在暫存表 task_recount，讀到的回覆若是舊任務的
+    """任務規則改變（`TASK_RULES`）後，開始以新規則重算 Claude 的任務：Claude 的主紀錄檔與子代理檔從頭重讀
+    （Token 以 seen_ids 去重不變；組合任務的材料表清空重建），新規則算出的任務記在暫存表 task_recount，讀到的回覆若是舊任務的
     開頭記在 task_recount_seen；顯示的數字在讀完前不變。範圍是開始時的略過界 D 以後（meta.task_recount_from），
     重算期間 D 不前進（審查 C-04）。資料庫裡沒有 Claude 的任務時直接採用新規則。"""
     if history.meta(conn, "task_rules") == TASK_RULES:
@@ -1293,15 +1578,17 @@ def _start_recount(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE TABLE IF NOT EXISTS task_recount_seen (id TEXT PRIMARY KEY)")
         conn.execute("DELETE FROM task_recount")
         conn.execute("DELETE FROM task_recount_seen")
-        conn.execute("UPDATE scan_state SET offset = 0, state = NULL"
-                     " WHERE file_key LIKE 'claude:%' AND file_key NOT LIKE 'claude:agent-%'")
+        # 子代理檔也重讀：組合任務要它們的活動時段（Token 以 seen_ids 去重不變）
+        conn.execute("UPDATE scan_state SET offset = 0, state = NULL WHERE file_key LIKE 'claude:%'")
+        for table in (*TASK_TABLES, "claude_dirty"):
+            conn.execute(f"DELETE FROM {table}")
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('task_recount_from', ?)",
                      (history.meta(conn, "seen_cutoff_day") or "",))
 
 
 def _recounted(f: LogFile) -> bool:
-    """任務規則改變時要重讀的檔案：Claude 的主紀錄檔（子代理檔不含任務）"""
-    return f.key.startswith("claude:") and not f.key.startswith("claude:agent-")
+    """任務規則改變時要重讀的檔案：Claude 的主紀錄檔與子代理檔（組合任務要子代理的活動時段）"""
+    return f.key.startswith("claude:")
 
 
 def _finish_recount(conn: sqlite3.Connection, now: int, cutoffs: tuple[str, str]) -> None:
@@ -1454,7 +1741,7 @@ def _advance_seen_window(conn: sqlite3.Connection, now: int) -> None:
                          (("seen_cutoff_day", cutoff), ("seen_cutoff_stepped", today)))
     prune_before = (date.fromisoformat(cutoff) - timedelta(days=1)).isoformat()
     left = SEEN_PRUNE_ROWS
-    for table in SEEN_TABLES:
+    for table in (*SEEN_TABLES, *TASK_TABLES):
         if left <= 0:
             break
         left -= conn.execute(f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE day < ? LIMIT ?)",
