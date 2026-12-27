@@ -28,7 +28,10 @@ TIMEOUT = 30  # 秒；正常約 1.5 秒
 FORMAT_CHANGED = "Claude Code 的 /usage 輸出格式已改變，請更新收集器"
 
 # 例：Current session: 45% used · resets Oct 22 at 1am (Asia/Taipei)
+# 2.1.358 起中間多了這個週期過了多久：「· 3h 38m of 5h」「· day 4 of 7」（各模型的每週額度沒有）。
+# 不使用這一段，只確認週期長度和額度對得上（有 scope 是每週，沒有是 5 小時），對不上視為格式改變
 LINE_RE = re.compile(r"^Current (?:session|week \((?P<scope>[^)]+)\)): (?P<pct>\d+(?:\.\d+)?)% used"
+                     r"(?: · (?(scope)day \d+ of 7|<?\d[\dhm ]* of 5h))?"
                      r"(?: · resets (?P<reset>.+))?$")
 # 例：Oct 22 at 1am、Jan 2, 2027 at 11:30pm；舊版 ICU 用逗號而不是 at。不是今年才會顯示年份
 RESET_RE = re.compile(r"^(?P<month>[A-Z][a-z]{2}) (?P<day>\d{1,2})(?:, (?P<year>\d{4}))?(?: at|,) "
